@@ -1435,7 +1435,8 @@ body.sidebar-locked {
     font-weight: 600;
 }
 
-#themeSelect {
+#themeSelect,
+#themeSelector {
     padding: 8px 12px;
     color: var(--text);
     background: var(--bg);
@@ -1445,7 +1446,8 @@ body.sidebar-locked {
     cursor: pointer;
 }
 
-#themeSelect:focus {
+#themeSelect:focus,
+#themeSelector:focus {
     border-color: var(--accent);
     outline: none;
 }
@@ -1483,6 +1485,48 @@ body.theme-crimson-alpha .app-header {
 body.theme-crimson-alpha #projectForm button {
     background: linear-gradient(135deg, #f43f5e, #e11d48);
 }
+
+/* 🥇 GOLDEN ALPHA (CYBER AMBER) */
+body.theme-golden-alpha {
+    --accent: #f59e0b;
+    --accent-hover: #d97706;
+    --border: #453211;
+}
+
+body.theme-golden-alpha .app-header {
+    background: radial-gradient(circle at top right, #78350f44, transparent 60%),
+                linear-gradient(135deg, #241908, #0b1120);
+    border-color: #b45309;
+}
+
+body.theme-golden-alpha #projectForm button {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    color: #07111f;
+}
+
+/* ⚫ OBSIDIAN STEALTH (PITCH BLACK) */
+body.theme-obsidian-black {
+    --bg: #000000;
+    --card: #0a0a0a;
+    --surface: #121212;
+    --border: #262626;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --accent: #e2e8f0;
+    --accent-hover: #cbd5e1;
+}
+
+body.theme-obsidian-black .app-header {
+    background: radial-gradient(circle at top right, #ffffff18, transparent 60%),
+                linear-gradient(135deg, #111111, #000000);
+    border-color: #333333;
+}
+
+body.theme-obsidian-black #projectForm button {
+    background: linear-gradient(135deg, #f8fafc, #cbd5e1);
+    color: #000000;
+}
+
 /* =================================
    PROJECT CATEGORIES & FILTER PILLS
 ================================= */
@@ -3506,4 +3550,258 @@ body, main {
     .trash-item-actions {
         align-self: center;
     }
+}
+
+/* 1. Clamp only the text content when collapsed */
+.note-card.collapsed .note-content {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 2. Keep actions ALWAYS visible (remove note-actions from this list) */
+.note-card.collapsed .note-tags,
+.note-card.collapsed .note-updated {
+  display: none !important; 
+}
+
+/* 3. Style the action buttons container so it looks great in both states */
+.note-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #262f45;
+}
+
+.expand-indicator {
+  display: block;
+  color: #22c55e;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-top: 6px;
+  cursor: pointer;
+}
+
+.note-card.collapsed .note-content {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*settings profile section */
+.profile-settings-card {
+    margin-top: 20px;
+}
+
+.user-profile-block {
+    margin-top: 16px;
+    padding: 14px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.profile-info-group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.profile-avatar {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #07111f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 1.1rem;
+    flex-shrink: 0;
+}
+
+.username-text {
+    font-weight: 700;
+    color: var(--text);
+    font-size: 0.95rem;
+}
+
+.username-input {
+    background: var(--bg-card, #161b29);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 0.9rem;
+    outline: none;
+}
+
+.user-email-text {
+    font-size: 0.8rem;
+    color: var(--muted);
+}
+
+.profile-actions-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.profile-action-btn {
+    padding: 8px 12px;
+    font-size: 0.85rem;
+    background: var(--surface, #1e263d);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.profile-action-btn:hover {
+    background: var(--accent);
+    color: #07111f;
+}
+
+/* footer that changes message*/
+.wolf-dynamic-footer {
+    margin-top: 36px;
+    padding: 20px 16px 32px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.footer-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 20px;
+    background: var(--card, rgba(255, 255, 255, 0.03));
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--accent);
+    border-radius: 12px;
+    font-size: 0.92rem; /* Increased font size for better readability */
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: 0.4px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.footer-wolf-icon {
+    font-size: 1.15rem;
+    filter: drop-shadow(0 0 8px var(--accent));
+}
+
+#footerQuoteText {
+    color: var(--accent); /* Automatically uses your theme accent color on load and refresh! */
+    transition: color 0.3s ease;
+}
+#taskFooterQuoteText {
+    color: var(--accent); /* Automatically uses your theme accent color on load and refresh! */
+    transition: color 0.3s ease;
+}
+/* Compact Density Modifier */
+body.compact-density .settings-card,
+body.compact-density .wolf-export-card,
+body.compact-density .user-profile-block {
+    padding: 10px 12px !important;
+    margin-top: 10px !important;
+}
+
+body.compact-density .settings-desc {
+    display: none; /* hides description text in compact mode for maximum screen efficiency */
+}
+
+/* Disable Glow FX Modifier */
+body.disable-glow * {
+    box-shadow: none !important;
+    filter: none !important;
+}
+/* Obsidian Stealth (Pitch Black / OLED Monochrome) */
+[data-theme="obsidian-black"], body.obsidian-black {
+    --bg: #000000;
+    --card: #0a0a0a;
+    --surface: #141414;
+    --border: #262626;
+    --text: #f5f5f5;
+    --muted: #8a8a8a;
+    --accent: #ffffff;
+    --accent-glow: rgba(255, 255, 255, 0.2);
+}
+
+/* Arctic Light (Crisp White / High-Contrast Daylight) */
+[data-theme="arctic-white"], body.arctic-white {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --surface: #e9eef5;
+    --border: #d0d7e2;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #0f172a;
+    --accent-glow: rgba(15, 23, 42, 0.15);
+}
+[data-theme="arctic-white"] #userAvatar,
+[data-theme="arctic-white"] #saveProfileBtn,
+body.arctic-white #userAvatar,
+body.arctic-white #saveProfileBtn {
+    color: #ffffff !important;
+}
+/* =================================
+   SIDEBAR FOOTER & WATERMARK THEME STYLES
+================================= */
+
+.sidebar-footer {
+    margin-top: auto;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+}
+
+.sidebar-footer .status-card {
+    background: var(--card, rgba(255, 255, 255, 0.02));
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent); /* Theme-reactive left border accent */
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.sidebar-footer .status-indicator {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: var(--muted);
+}
+
+.sidebar-footer .pulse-dot {
+    width: 7px;
+    height: 7px;
+    background-color: var(--accent); /* Live pulsing dot matches your active theme color */
+    border-radius: 50%;
+    box-shadow: 0 0 8px var(--accent);
+}
+
+.sidebar-footer .watermark-tag {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--accent); /* Makes @building_yourself_ glow in your active theme accent color */
+    letter-spacing: 0.3px;
+    transition: color 0.3s ease;
 }

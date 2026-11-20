@@ -76,21 +76,26 @@ let activeProjectId = null;
 const themeSelect = $("#themeSelect");
 
 function applyTheme(themeName) {
-    // Remove existing theme classes from body
-    document.body.classList.remove("theme-emerald-hacker", "theme-crimson-alpha");
+    // Remove all possible theme classes from body to prevent overlapping styles
+    document.body.classList.remove(
+        "theme-wolf-cyber",
+        "theme-emerald-hacker",
+        "theme-crimson-alpha",
+        "theme-golden-alpha",
+        "theme-obsidian-black",
+    );
 
-    if (themeName === "emerald-hacker") {
-        document.body.classList.add("theme-emerald-hacker");
-    } else if (themeName === "crimson-alpha") {
-        document.body.classList.add("theme-crimson-alpha");
-    } // "wolf-cyber" uses default :root variables
+    // Add the selected theme class (fallback to wolf-cyber if unknown)
+    const validTheme = themeName || "wolf-cyber";
+    document.body.classList.add(`theme-${validTheme}`);
 
     // Saving theme per user
-localStorage.setItem(getUserStorageKey("theme"), themeName);
+    localStorage.setItem(getUserStorageKey("theme"), validTheme);
 }
+
 function initTheme() {
     // Loading theme per user
-const savedTheme = localStorage.getItem(getUserStorageKey("theme"))  || "wolf-cyber";
+    const savedTheme = localStorage.getItem(getUserStorageKey("theme")) || "wolf-cyber";
     
     if (themeSelect) {
         themeSelect.value = savedTheme;
@@ -1010,7 +1015,13 @@ function showWorkspaceSection(sectionName) {
             button.classList.toggle("active", button.dataset.section === sectionName);
         });
     }
+
+    // 🐺 Refresh dynamic footers (Dashboard & Tasks) whenever a sidebar section changes!
+    if (typeof initWolfFooters === 'function') {
+        initWolfFooters();
+    }
 }
+
 projectSidebar.querySelectorAll(".nav-item").forEach(button => {
     button.addEventListener("click", (event) => {
         event.preventDefault();
@@ -1019,14 +1030,19 @@ projectSidebar.querySelectorAll(".nav-item").forEach(button => {
 
         // If settings is clicked
         if (targetSection === "settings") {
-    showOnlyMainView('settingsView');
-    if (typeof renderSettings === 'function') {
-        renderSettings();
-    }
-} else {
-    showOnlyMainView('projectWorkspace');
-    showWorkspaceSection(targetSection);
-}
+            showOnlyMainView('settingsView');
+            if (typeof renderSettings === 'function') {
+                renderSettings();
+            }
+        } else {
+            showOnlyMainView('projectWorkspace');
+            showWorkspaceSection(targetSection);
+        }
+
+        // 🐺 Also ensure footers refresh on click event trigger
+        if (typeof initWolfFooters === 'function') {
+            initWolfFooters();
+        }
 
         closeSidebar();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1084,9 +1100,20 @@ function renderNotes() {
     noteCount.textContent = `${filteredNotes.length} of ${project.notes.length} notes`;
 
     filteredNotes.forEach(note => {
-        const card = createElement("article", note.pinned ? "note-card pinned-note" : "note-card");
+        const card = createElement("article", note.pinned ? "note-card pinned-note collapsed" : "note-card collapsed");
+        
+        // Card click handler for collapsing/expanding (ignores action buttons & header)
+        card.addEventListener("click", (e) => {
+            if (e.target.closest("button") || e.target.closest(".note-actions") || e.target.closest(".note-header")) return;
+            card.classList.toggle("collapsed");
+            const indicator = card.querySelector(".expand-indicator");
+            if (indicator) {
+                indicator.textContent = card.classList.contains("collapsed") ? "Read more ▾" : "Show less ▴";
+            }
+        });
+
         const title = createElement("h3", "", note.title);
-        const content = createElement("p", "", note.content);
+        const content = createElement("p", "note-content", note.content);
         const category = createElement("span", "note-category", note.category || "General");
 
         const tagsContainer = createElement("div", "note-tags");
@@ -1107,45 +1134,42 @@ function renderNotes() {
             cancelNoteEdit.hidden = false;
             noteTitle.focus();
         });
-      // 2. Declare deleteButton right here so it exists!
-const deleteButton = createButton("Delete", "delete-note-button", () => {
-    openDeleteNoteModal(note.id);
-});
+
+        // Delete button safely calling delete handler with current note object
+        const deleteButton = createButton("Delete", "delete-note-button", () => {
+            openDeleteNoteModal(note.id);
+        });
   
-    async function openDeleteNoteModal(noteId) {
-    const project = getActiveProject();
-    if (!project) return;
+        async function openDeleteNoteModal(noteId) {
+            const project = getActiveProject();
+            if (!project) return;
 
-    const noteToDelete = (project.notes || []).find(n => n.id === noteId);
-    if (!noteToDelete) return;
+            const noteToDelete = (project.notes || []).find(n => n.id === noteId);
+            if (!noteToDelete) return;
 
-    // 🔒 GUARD: Prevent deleting pinned notes
-    if (noteToDelete.pinned) {
-        showToast("⚠️ You cannot delete a pinned note unless you unpin it first.", false);
-        return; // Stops execution completely
-    }
+            // 🔒 GUARD: Prevent deleting pinned notes
+            if (noteToDelete.pinned) {
+                showToast("⚠️ You cannot delete a pinned note unless you unpin it first.", false);
+                return;
+            }
 
-    // Await custom confirmation modal
-    const confirmed = typeof showCustomConfirm === 'function' 
-        ? await showCustomConfirm(`Are you sure you want to delete note "${noteToDelete.title || 'Untitled'}"?`)
-        : window.confirm(`Are you sure you want to delete note "${noteToDelete.title || 'Untitled'}"?`);
+            const confirmed = typeof showCustomConfirm === 'function' 
+                ? await showCustomConfirm(`Are you sure you want to delete note "${noteToDelete.title || 'Untitled'}"?`)
+                : window.confirm(`Are you sure you want to delete note "${noteToDelete.title || 'Untitled'}"?`);
 
-    if (confirmed) {
-        // Move to trash bin
-      moveItemToTrash("note", note, project.id);
-        
-        showToast(`🗑️ "${noteToDelete.title || 'Untitled'}" moved to trash!`, true);
-        
-        project.notes = project.notes.filter(n => n.id !== noteId);
-        saveProjects();
-        renderNotes();
-    }
-}
+            if (confirmed) {
+                moveItemToTrash("note", noteToDelete, project.id);
+                showToast(`🗑️ "${noteToDelete.title || 'Untitled'}" moved to trash!`, true);
+                
+                project.notes = project.notes.filter(n => n.id !== noteId);
+                saveProjects();
+                renderNotes();
+            }
+        }
 
-const exportButton = createButton("📥 Export", "export-note-button", (e) => {
-    if (e) e.preventDefault(); // Prevents page redirects
+             const exportButton = createButton("📥 Export", "export-note-button", (e) => {
+    if (e) e.preventDefault();
 
-    // 1. Safely grab all export view elements from your HTML
     const view = document.getElementById("exportView");
     const titleElem = document.getElementById("exportNoteTitle");
     const catElem = document.getElementById("exportNoteCategory");
@@ -1161,10 +1185,14 @@ const exportButton = createButton("📥 Export", "export-note-button", (e) => {
         return;
     }
 
-    // 2. Set the global tracker
+    // Set the global tracker note
     currentExportNote = note;
 
-    // 3. Populate fields safely with fallbacks
+    // Remove any leftover blue download button from a previous export view
+    const oldBtn = document.getElementById("dynamic-pdf-download-btn");
+    if (oldBtn) oldBtn.remove();
+
+    // Populate fields
     if (titleElem) titleElem.textContent = note.title || "Untitled Note";
     if (catElem) catElem.textContent = note.category || "General";
     if (tagsElem) tagsElem.textContent = (note.tags || []).join(", ") || "None";
@@ -1175,39 +1203,34 @@ const exportButton = createButton("📥 Export", "export-note-button", (e) => {
     }
     if (contentElem) contentElem.textContent = note.content || "";
 
-    // 4. Toggle views cleanly using consistent classes
+    // Toggle views
     if (dash) dash.classList.add("hidden");
     if (workspace) workspace.classList.add("hidden");
     
-    // Remove hidden attribute and class to ensure it displays
     view.hidden = false;
     view.classList.remove("hidden");
-
     window.scrollTo(0, 0);
 });
 
         const pinButton = createButton(
-    note.pinned ? "📌 Unpin" : "📌 Pin",
-    "pin-note-button",
-    () => {
-        note.pinned = !Boolean(note.pinned);
+            note.pinned ? "📌 Unpin" : "📌 Pin",
+            "pin-note-button",
+            () => {
+                note.pinned = !Boolean(note.pinned);
+                saveProjects();
+                renderNotes();
+                showToast(note.pinned ? "Note pinned to the top!" : "Note unpinned.");
+            }
+        );
 
-        saveProjects();
-        renderNotes();
-
-        showToast(note.pinned ? "Note pinned to the top!" : "Note unpinned.");
-    }
-);
-    const noteSort = document.getElementById("noteSort");
-if (noteSort) {
-    noteSort.addEventListener("change", renderNotes);
-}
+        const expandIndicator = createElement("span", "expand-indicator", "Read more ▾");
 
         noteHeader.append(title, pinButton);
         actions.append(exportButton, editButton, deleteButton);
-        card.append(noteHeader, category, content, tagsContainer, updated, actions);
+        card.append(noteHeader, category, content, expandIndicator, tagsContainer, updated, actions);
         notesList.appendChild(card);
     });
+
 }
 
 if (noteSearch) noteSearch.addEventListener("input", renderNotes);
@@ -1228,12 +1251,13 @@ noteForm.addEventListener("submit", event => {
     if (!project) { showToast("Open a project before saving notes."); return; }
 
     const title = noteTitle.value.trim();
-    const content = noteContent.value.trim();
+    let content = noteContent.value.trim();
     const editingId = noteForm.dataset.editingNoteId;
     const category = noteCategory.value;
     const tags = noteTags.value.split(",").map(tag => tag.trim()).filter(Boolean);
 
     if (!title || !content) { showToast("Enter both title and content."); return; }
+    
     if (!Array.isArray(project.notes)) project.notes = [];
 
     if (editingId) {
@@ -1243,6 +1267,7 @@ noteForm.addEventListener("submit", event => {
             note.content = content;
             note.category = category;
             note.tags = tags;
+            note.detectedUrls = detectedUrls; // Save scanned URLs to note object
             note.updatedAt = Date.now();
             saveProjects();
         }
@@ -1256,12 +1281,22 @@ noteForm.addEventListener("submit", event => {
         return;
     }
 
-    project.notes.push({ id: createId(), title, content, category, tags, updatedAt: Date.now() });
+    project.notes.push({ 
+        id: createId(), 
+        title, 
+        content, 
+        category, 
+        tags, 
+        detectedUrls, // Store scanned URLs here for the AI assistant
+        updatedAt: Date.now() 
+    });
+    
     saveProjects();
     noteForm.reset();
     renderNotes();
     showToast("Note saved successfully!");
 });
+
 
 const cancelNoteEdit = createButton("Cancel Edit", "cancel-note-edit", () => {
     noteForm.reset();
@@ -1273,194 +1308,291 @@ const cancelNoteEdit = createButton("Cancel Edit", "cancel-note-edit", () => {
 cancelNoteEdit.hidden = true;
 noteForm.appendChild(cancelNoteEdit);
 
-//EXPORT NOTES HANDLER
+//EXPORT NOTES HANDLER (Copy note text)
 copyExportNote.addEventListener("click", async () => {
-if (!currentExportNote) return;
+    if (!currentExportNote) return;
 
-const note = currentExportNote;  
+    const note = currentExportNote;  
+    const text = [
+        "🐺 WOLF WORKSPACE",
+        "Your projects. Your mission. Your progress.",
+        "",
+        "📄 NOTE DETAILS",
+        "----------------------------------------",
+        "Title: " + (note.title || "Untitled Note"),
+        "Category: " + (note.category || "General"),
+        "Tags: " + ((note.tags || []).join(", ") || "None"),
+        "Last Updated: " + (
+            note.updatedAt
+            ? new Date(Number(note.updatedAt)).toLocaleString()
+            : "Unknown"
+        ),
+        "",
+        "💻 NOTE CONTENT",
+        "----------------------------------------",
+        note.content || "",
+        "",
+        "🐾 ORGANIZE • PLAN • ACHIEVE",
+        "Built for Bigger Goals."
+    ].join("\n");
 
-const text = [
-
-"🐺 WOLF WORKSPACE",
-"Your projects. Your mission. Your progress.",
-"",
-"📄 NOTE DETAILS",
-"----------------------------------------",
-"Title: " + (note.title || "Untitled Note"),
-"Category: " + (note.category || "General"),
-"Tags: " + ((note.tags || []).join(", ") || "None"),
-"Last Updated: " + (
-note.updatedAt
-? new Date(Number(note.updatedAt)).toLocaleString()
-: "Unknown"
-),
-"",
-"💻 NOTE CONTENT",
-"----------------------------------------",
-note.content || "",
-"",
-"🐾 ORGANIZE • PLAN • ACHIEVE",
-"Built for Bigger Goals."
-].join("\n");
-
-try {  
-    await navigator.clipboard.writeText(text);  
-    showToast("🐺 Wolf note copied!");  
-} catch (error) {  
-    window.prompt("Copy your note:", text);  
-}
-
+    try {  
+        await navigator.clipboard.writeText(text);  
+        showToast("🐺 Wolf note copied!");  
+    } catch (error) {  
+        window.prompt("Copy your note:", text);  
+    }
 });
-downloadExportPdf.addEventListener("click", () => {
-if (!currentExportNote) {
-showToast("No note selected for export.");
-return;
+
+// ==========================================
+// 📄 PDF EXPORT HANDLER
+// WOLF WORKSPACE
+// ==========================================
+
+if (typeof downloadExportPdf !== 'undefined' && downloadExportPdf) {
+
+    downloadExportPdf.addEventListener("click", () => {
+
+        if (!currentExportNote) {
+            showToast("No note selected for export.");
+            return;
+        }
+
+        if (!window.jspdf || !window.jspdf.jsPDF) {
+            showToast("PDF library unavailable. Check your internet.");
+            return;
+        }
+
+        const note = currentExportNote;
+
+        const safeTitle = String(note.title || "Wolf_Note")
+            .replace(/[^a-z0-9_-]/gi, "_")
+            .slice(0, 60);
+
+        try {
+
+            const { jsPDF } = window.jspdf;
+
+            const pdf = new jsPDF({
+                orientation: "portrait",
+                unit: "mm",
+                format: "a4"
+            });
+
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+
+            const margin = 18;
+            const contentWidth = pageWidth - margin * 2;
+
+            let y = 49;
+
+            // PAGE MANAGEMENT
+            function addPageIfNeeded(height) {
+
+                if (y + height > pageHeight - margin) {
+                    pdf.addPage();
+                    y = 20;
+                }
+            }
+
+            // SECTION LABEL
+            function addLabel(text) {
+
+                addPageIfNeeded(10);
+
+                pdf.setTextColor(22, 140, 255);
+                pdf.setFont("helvetica", "bold");
+                pdf.setFontSize(10);
+
+                pdf.text(text, margin, y);
+
+                y += 7;
+            }
+
+            // CONTENT TEXT
+            function addText(text, fontSize = 11) {
+
+                pdf.setFont("helvetica", "normal");
+                pdf.setFontSize(fontSize);
+                pdf.setTextColor(35, 45, 60);
+
+                const lines = pdf.splitTextToSize(
+                    String(text || ""),
+                    contentWidth
+                );
+
+                for (const line of lines) {
+
+                    addPageIfNeeded(6);
+
+                    pdf.text(line, margin, y);
+
+                    y += 6;
+                }
+
+                y += 2;
+            }
+
+            // ==================================
+            // WOLF WORKSPACE BRANDING
+            // ==================================
+
+            pdf.setFillColor(16, 28, 48);
+
+            pdf.rect(
+                0,
+                0,
+                pageWidth,
+                38,
+                "F"
+            );
+
+            pdf.setTextColor(69, 163, 255);
+            pdf.setFont("helvetica", "bold");
+            pdf.setFontSize(20);
+
+            pdf.text(
+                "WOLF WORKSPACE",
+                margin,
+                17
+            );
+
+            pdf.setTextColor(230, 240, 255);
+            pdf.setFont("helvetica", "normal");
+            pdf.setFontSize(10);
+
+            pdf.text(
+                "Your projects. Your mission. Your progress.",
+                margin,
+                27
+            );
+
+            // ==================================
+            // NOTE INFORMATION
+            // ==================================
+
+            addLabel("NOTE TITLE");
+
+            addText(
+                note.title || "Untitled Note",
+                16
+            );
+
+            addLabel("CATEGORY");
+
+            addText(
+                note.category || "General"
+            );
+
+            addLabel("TAGS");
+
+            const tags = Array.isArray(note.tags)
+                ? note.tags.join(", ")
+                : String(note.tags || "None");
+
+            addText(tags || "None");
+
+            addLabel("LAST UPDATED");
+
+            addText(
+                note.updatedAt
+                    ? new Date(Number(note.updatedAt)).toLocaleString()
+                    : "Unknown"
+            );
+
+            addLabel("NOTE CONTENT");
+
+            addText(
+                note.content || "No content."
+            );
+
+            // ==================================
+            // FOOTER ON EVERY PAGE
+            // ==================================
+
+            const pageCount = pdf.getNumberOfPages();
+
+            for (let page = 1; page <= pageCount; page++) {
+
+                pdf.setPage(page);
+
+                pdf.setDrawColor(22, 119, 255);
+
+                pdf.line(
+                    margin,
+                    pageHeight - 13,
+                    pageWidth - margin,
+                    pageHeight - 13
+                );
+
+                pdf.setTextColor(70, 110, 150);
+                pdf.setFont("helvetica", "normal");
+                pdf.setFontSize(8);
+
+                pdf.text(
+                    "WOLF WORKSPACE | Built for Bigger Goals.",
+                    margin,
+                    pageHeight - 8
+                );
+
+                pdf.text(
+                    `Page ${page} of ${pageCount}`,
+                    pageWidth - margin,
+                    pageHeight - 8,
+                    { align: "right" }
+                );
+            }
+                 // ==================================
+            // PDF DOWNLOAD (Mobile-Optimized)
+            // ==================================
+
+            const pdfBlob = pdf.output("blob");
+            const pdfUrl = URL.createObjectURL(pdfBlob);
+
+            // 1. Try native mobile anchor download first
+            const link = document.createElement("a");
+            link.href = pdfUrl;
+            link.download = `${safeTitle}.pdf`;
+            link.target = "_blank";
+            
+            // Append temporarily to DOM so mobile browsers recognize user intent context
+            document.body.appendChild(link);
+            
+            // Give a tiny timeout so the DOM registers the element before clicking
+            setTimeout(() => {
+                link.click();
+                document.body.removeChild(link);
+            }, 100);
+
+            // 2. Fallback: If webview blocks it, open blob in a new tab/window directly
+            setTimeout(() => {
+                window.open(pdfUrl, "_blank");
+            }, 300);
+
+            // Release memory after a safe delay
+            setTimeout(() => {
+                URL.revokeObjectURL(pdfUrl);
+            }, 15000);
+
+            showToast("📄 PDF downloaded successfully!");
+
+        } catch (error) {
+
+            console.error(
+                "WOLF PDF EXPORT ERROR:",
+                error
+            );
+
+            showToast(
+                "PDF export failed. Check the console."
+            );
+        }
+
+    });
+
 }
-if (!window.jspdf || !window.jspdf.jsPDF) {
-showToast("PDF library unavailable. Check your internet.");
-return;
-}
 
-const note = currentExportNote;  
-const { jsPDF } = window.jspdf;  
-
-const pdf = new jsPDF({  
-    orientation: "portrait",  
-    unit: "mm",  
-    format: "a4"  
-});  
-
-const pageWidth = pdf.internal.pageSize.getWidth();  
-const pageHeight = pdf.internal.pageSize.getHeight();  
-const margin = 18;  
-const contentWidth = pageWidth - margin * 2;  
-let y = 20;  
-
-function addPageIfNeeded(height) {  
-    if (y + height > pageHeight - margin) {  
-        pdf.addPage();  
-        y = 20;  
-    }  
-}  
-
-function addLabel(text) {  
-    addPageIfNeeded(10);  
-    pdf.setTextColor(22, 140, 255);  
-    pdf.setFont("helvetica", "bold");  
-    pdf.setFontSize(10);  
-    pdf.text(text, margin, y);  
-    y += 7;  
-}  
-
-function addText(text, fontSize = 11) {  
-    pdf.setFont("helvetica", "normal");  
-    pdf.setFontSize(fontSize);  
-    pdf.setTextColor(35, 45, 60);  
-
-    const lines = pdf.splitTextToSize(String(text || ""), contentWidth);  
-
-    for (const line of lines) {  
-        addPageIfNeeded(6);  
-        pdf.text(line, margin, y);  
-        y += 6;  
-    }  
-    y += 2;  
-}  
-
-// Wolf Workspace branding  
-pdf.setFillColor(16, 28, 48);  
-pdf.rect(0, 0, pageWidth, 38, "F");  
-
-pdf.setTextColor(69, 163, 255);  
-pdf.setFont("helvetica", "bold");  
-pdf.setFontSize(20);  
-pdf.text("WOLF WORKSPACE", margin, 17);  
-
-pdf.setTextColor(230, 240, 255);  
-pdf.setFont("helvetica", "normal");  
-pdf.setFontSize(10);  
-pdf.text("Your projects. Your mission. Your progress.", margin, 27);  
-
-y = 49;  
-
-addLabel("NOTE TITLE");  
-addText(note.title || "Untitled Note", 16);  
-
-addLabel("CATEGORY");  
-addText(note.category || "General");  
-
-addLabel("TAGS");  
-addText((note.tags || []).join(", ") || "None");  
-
-addLabel("LAST UPDATED");  
-addText(  
-    note.updatedAt  
-        ? new Date(Number(note.updatedAt)).toLocaleString()  
-        : "Unknown"  
-);  
-
-addLabel("NOTE CONTENT");  
-addText(note.content || "No content.");  
-
-// Footer on every page  
-const pageCount = pdf.getNumberOfPages();  
-for (let page = 1; page <= pageCount; page++) {  
-    pdf.setPage(page);  
-    pdf.setDrawColor(22, 119, 255);  
-    pdf.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);  
-
-    pdf.setTextColor(70, 110, 150);  
-    pdf.setFontSize(8);  
-    pdf.text("WOLF WORKSPACE | Built for Bigger Goals.", margin, pageHeight - 8);  
-    pdf.text(`Page ${page} of ${pageCount}`, pageWidth - margin, pageHeight - 8, { align: "right" });  
-}  
-
-const safeTitle = String(note.title || "Wolf_Note")  
-    .replace(/[^a-z0-9_-]/gi, "_")  
-    .slice(0, 60);  
-
-try {  
-    // Generate the PDF blob directly and create a clickable button on screen  
-    const pdfBlob = pdf.output("blob");  
-    const blobUrl = URL.createObjectURL(pdfBlob);  
-
-    // Remove any old download button if it exists so they don't stack up  
-    const existingBtn = document.getElementById("dynamic-pdf-download-btn");  
-    if (existingBtn) {  
-    URL.revokeObjectURL(existingBtn.href);  
-   existingBtn.remove();  
-    }  
-
-    const downloadBtn = document.createElement("a");  
-    downloadBtn.id = "dynamic-pdf-download-btn";  
-    downloadBtn.href = blobUrl;  
-    downloadBtn.download = `${safeTitle}.pdf`;  
-    downloadBtn.innerText = "📥 Tap Here to Download PDF File";  
-    downloadBtn.style.cssText = `  
-        display: block;   
-        margin: 20px auto;   
-        padding: 14px 20px;   
-        background: #168cff;   
-        color: #fff;   
-        text-align: center;   
-        border-radius: 8px;   
-        text-decoration: none;   
-        font-weight: bold;   
-        font-family: sans-serif;  
-        box-shadow: 0 4px 10px rgba(22, 140, 255, 0.4);  
-    `;  
-      
-    // Append it inside your export view or container so it's clearly visible to tap  
-    const exportContainer = document.querySelector("#exportView") || document.body;  
-    exportContainer.appendChild(downloadBtn);  
-
-    showToast("📄 PDF ready! Tap the blue download button below.");  
-} catch (error) {  
-    console.error("Download creation error:", error);  
-    showToast("❌ Could not create download link.");  
-}
-
-});
 const closeExportBtn = document.getElementById("closeExportView");
 if (closeExportBtn) {
     closeExportBtn.addEventListener("click", (e) => {
@@ -1468,11 +1600,14 @@ if (closeExportBtn) {
         const view = document.getElementById("exportView");
         const workspace = document.getElementById("projectWorkspace");
         
+        // Clean up any lingering dynamic download button when closing view
+        const existingBtn = document.getElementById("dynamic-pdf-download-btn");
+        if (existingBtn) existingBtn.remove();
+        
         if (view) {
             view.hidden = true;
             view.classList.add("hidden");
         }
-        // Return to active project workspace or dashboard
         if (workspace && activeProjectId) {
             workspace.classList.remove("hidden");
         } else {
@@ -1482,6 +1617,7 @@ if (closeExportBtn) {
         window.scrollTo(0, 0);
     });
 }
+
 // ========================================
 // PROJECT FILES & MULTI-UPLOAD SYSTEM (WITH DUPLICATE CHECKER)
 // ========================================
@@ -2104,21 +2240,70 @@ function syncProfileAndHideModal(user) {
         } else {
             console.error("❌ Critical: 'dashboardView' element not found in DOM!");
         }
-
         // Safe extraction of user display info
-        const userEmail = user.email || "user@wolf.local";
-        const displayName = user.displayName || userEmail.split('@')[0] || "Wolf User";
+const userEmail = user.email || "user@wolf.local";
 
-        // Update user profile elements safely
-        const userNameEl = document.getElementById('userNameDisplay');
-        const userEmailEl = document.getElementById('userEmailDisplay');
-        const userAvatarEl = document.getElementById('userAvatar');
+// Check if user previously saved a custom display name in localStorage
+const savedCustomNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
+let displayName = savedCustomNames[userEmail] || user.displayName || userEmail.split('@')[0] || "Wolf User";
 
-        if (userNameEl) userNameEl.textContent = displayName;
-        if (userEmailEl) userEmailEl.textContent = userEmail;
-        if (userAvatarEl) userAvatarEl.textContent = userEmail.charAt(0).toUpperCase();
+// Update user profile elements safely
+const userNameEl = document.getElementById('userNameDisplay');
+const userEmailEl = document.getElementById('userEmailDisplay');
+const userAvatarEl = document.getElementById('userAvatar');
+const userNameInput = document.getElementById('userNameInput');
 
-        // Render dashboard safely wrapped in its own try/catch so it can't blank the page
+if (userNameEl) userNameEl.textContent = displayName;
+if (userEmailEl) userEmailEl.textContent = userEmail; // Real email remains locked & secure
+if (userAvatarEl) userAvatarEl.textContent = displayName.charAt(0).toUpperCase();
+if (userNameInput) userNameInput.value = displayName;
+
+// Inline Editable Profile Handlers
+const editProfileBtn = document.getElementById('editProfileBtn');
+const saveProfileBtn = document.getElementById('saveProfileBtn');
+
+if (editProfileBtn && saveProfileBtn && userNameEl && userNameInput) {
+    // Click Edit: hide text span, show input box & Save button
+    editProfileBtn.onclick = () => {
+        userNameInput.value = userNameEl.textContent;
+        userNameEl.style.display = 'none';
+        userNameInput.style.display = 'inline-block';
+        userNameInput.focus();
+
+        editProfileBtn.style.display = 'none';
+        saveProfileBtn.style.display = 'inline-block';
+    };
+
+    // Click Save: validate, update UI, store in localStorage, revert buttons
+    saveProfileBtn.onclick = () => {
+        const newName = userNameInput.value.trim();
+        if (!newName) {
+            showToast("⚠️ Username cannot be empty.");
+            return;
+        }
+
+        // Update UI elements instantly
+        userNameEl.textContent = newName;
+        if (userAvatarEl) {
+            userAvatarEl.textContent = newName.charAt(0).toUpperCase();
+        }
+
+        // Save to localStorage mapped to this specific user email
+        let customNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
+        customNames[userEmail] = newName;
+        localStorage.setItem("wolf_custom_names", JSON.stringify(customNames));
+
+        // Revert view states
+        userNameInput.style.display = 'none';
+        userNameEl.style.display = 'inline';
+        saveProfileBtn.style.display = 'none';
+        editProfileBtn.style.display = 'inline-block';
+
+        showToast("✅ Username updated successfully!");
+    };
+}
+
+               // Render dashboard safely wrapped in its own try/catch so it can't blank the page
         try {
             if (typeof renderDashboard === 'function') {
                 renderDashboard();
@@ -3087,114 +3272,43 @@ function renderKanban() {
 }
 
 // ========================================
-// POMODORO FOCUS TIMER SYSTEM
+// WOLF TIMER AUDIO CHIME (Web Audio API)
 // ========================================
 
-const pomoTimerDisplay = $("#pomoTimerDisplay");
-const pomoStartBtn = $("#pomoStartBtn");
-const pomoPauseBtn = $("#pomoPauseBtn");
-const pomoResetBtn = $("#pomoResetBtn");
-const pomoFocusModeBtn = $("#pomoFocusModeBtn");
-const pomoBreakModeBtn = $("#pomoBreakModeBtn");
-const pomoModeBadge = $("#pomoModeBadge");
+function playTimerChime() {
+    try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        const ctx = new AudioContext();
 
-let pomoTimerInterval = null;
-let pomoCurrentMode = "focus"; // "focus" or "break"
-let pomoTimeRemaining = 25 * 60; // default 25 minutes in seconds
+        function playTone(frequency, startTime, duration) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
 
-function updatePomoDisplay() {
-    if (!pomoTimerDisplay) return;
-    const minutes = Math.floor(pomoTimeRemaining / 60);
-    const seconds = pomoTimeRemaining % 60;
-    pomoTimerDisplay.textContent = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(frequency, ctx.currentTime + startTime);
 
-function startPomoTimer() {
-    if (pomoTimerInterval) return;
+            gain.gain.setValueAtTime(0, ctx.currentTime + startTime);
+            gain.gain.linearRampToValueAtTime(0.2, ctx.currentTime + startTime + 0.05);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startTime + duration);
 
-    pomoTimerInterval = setInterval(() => {
-        if (pomoTimeRemaining > 0) {
-            pomoTimeRemaining--;
-            updatePomoDisplay();
-        } else {
-            clearInterval(pomoTimerInterval);
-            pomoTimerInterval = null;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
 
-            if (pomoStartBtn && pomoPauseBtn) {
-                pomoStartBtn.classList.remove("hidden");
-                pomoPauseBtn.classList.add("hidden");
-            }
-
-            if (pomoCurrentMode === "focus") {
-                showToast("🔔 Focus session complete! Time to take a 5-minute break.");
-                setPomoMode("break");
-            } else {
-                showToast("⚡ Break time over! Back into focus mode.");
-                setPomoMode("focus");
-            }
+            osc.start(ctx.currentTime + startTime);
+            osc.stop(ctx.currentTime + startTime + duration);
         }
-    }, 1000);
 
-    if (pomoStartBtn && pomoPauseBtn) {
-        pomoStartBtn.classList.add("hidden");
-        pomoPauseBtn.classList.remove("hidden");
+        // Play pleasant two-tone cyber chime finish
+        playTone(587.33, 0.0, 0.15); // D5 note
+        playTone(880.00, 0.18, 0.35); // A5 note
+
+    } catch (e) {
+        console.warn("Audio Context blocked or unsupported by mobile browser policy:", e);
     }
 }
 
-function pausePomoTimer() {
-    if (pomoTimerInterval) {
-        clearInterval(pomoTimerInterval);
-        pomoTimerInterval = null;
-    }
-    if (pomoStartBtn && pomoPauseBtn) {
-        pomoStartBtn.classList.remove("hidden");
-        pomoPauseBtn.classList.add("hidden");
-    }
-}
 
-function resetPomoTimer() {
-    pausePomoTimer();
-    pomoTimeRemaining = pomoCurrentMode === "focus" ? 25 * 60 : 5 * 60;
-    updatePomoDisplay();
-}
-
-function setPomoMode(mode) {
-    pausePomoTimer();
-    pomoCurrentMode = mode;
-
-    if (mode === "focus") {
-        pomoTimeRemaining = 25 * 60;
-        if (pomoModeBadge) pomoModeBadge.textContent = "25M FOCUS";
-        if (pomoFocusModeBtn) {
-            pomoFocusModeBtn.style.background = "var(--accent)";
-            pomoFocusModeBtn.style.color = "#07111f";
-        }
-        if (pomoBreakModeBtn) {
-            pomoBreakModeBtn.style.background = "transparent";
-            pomoBreakModeBtn.style.color = "var(--text)";
-        }
-    } else {
-        pomoTimeRemaining = 5 * 60;
-        if (pomoModeBadge) pomoModeBadge.textContent = "5M BREAK";
-        if (pomoBreakModeBtn) {
-            pomoBreakModeBtn.style.background = "var(--accent)";
-            pomoBreakModeBtn.style.color = "#07111f";
-        }
-        if (pomoFocusModeBtn) {
-            pomoFocusModeBtn.style.background = "transparent";
-            pomoFocusModeBtn.style.color = "var(--text)";
-        }
-    }
-
-    updatePomoDisplay();
-}
-
-if (pomoStartBtn) pomoStartBtn.addEventListener("click", startPomoTimer);
-if (pomoPauseBtn) pomoPauseBtn.addEventListener("click", pausePomoTimer);
-if (pomoResetBtn) pomoResetBtn.addEventListener("click", resetPomoTimer);
-
-if (pomoFocusModeBtn) pomoFocusModeBtn.addEventListener("click", () => setPomoMode("focus"));
-if (pomoBreakModeBtn) pomoBreakModeBtn.addEventListener("click", () => setPomoMode("break"));
 // ========================================
 // QUICK CAPTURE FLOATING SYSTEM
 // ========================================
@@ -3455,10 +3569,17 @@ function showOnlyView(targetViewId) {
             }
         }
     });
- // 🐺 Refresh the project-scoped trash count whenever views shift
+
+    // 🐺 Refresh project-scoped trash count whenever views shift
     if (typeof updateTrashUI === 'function') {
         updateTrashUI();
     }
+
+    // 🐺 Refresh dynamic footers (Dashboard & Tasks) whenever ANY view changes!
+    if (typeof initWolfFooters === 'function') {
+        initWolfFooters();
+    }
+
     if (!foundMatch && targetViewId) {
         console.warn(`⚠️ showOnlyView called with unknown or missing targetViewId: "${targetViewId}".`);
     }
@@ -3581,6 +3702,385 @@ if (forgotPasswordForm) {
         }
     });
 }
+
+// ========================================
+// UNIFIED DYNAMIC WOLF MISSION FOOTER SYSTEM
+// ========================================
+
+const wolfMissionQuotes = [
+    "WOLF WORKSPACE | Built for Bigger Goals.",
+    "Organize your thoughts. Execute your mission.",
+    "High-performance local-first project management.",
+    "Stay sharp. Build with purpose.",
+    "Every line of code brings you closer to the goal.",
+    "Command center active. All systems optimal.",
+    "Plan meticulously. Deploy fearlessly.",
+    "🐺 Alpha Directive: Local-first architecture fully secured.",
+    "⚡ Cyber Protocol: Optimizing node execution & task flow.",
+    "🛡️ Stealth Mode: Encrypted local storage active.",
+    "🚀 Mission Status: Building software with elite precision."
+];
+
+function initWolfFooters() {
+    // 1. Target Dashboard Footer (if present)
+    const dashboardFooter = document.getElementById("footerQuoteText");
+    if (dashboardFooter) {
+        const randomQuote = wolfMissionQuotes[Math.floor(Math.random() * wolfMissionQuotes.length)];
+        dashboardFooter.textContent = randomQuote;
+    }
+
+    // 2. Target Tasks Footer (if present)
+    const taskFooter = document.getElementById("taskFooterQuoteText");
+    if (taskFooter) {
+        const randomQuote = wolfMissionQuotes[Math.floor(Math.random() * wolfMissionQuotes.length)];
+        taskFooter.textContent = randomQuote;
+    }
+}
+
+// Run on initial page load
+document.addEventListener("DOMContentLoaded", () => {
+    initWolfFooters();
+});
+
+// Theme Color Definitions
+const cyberThemes = {
+    blue: { accent: "#168cff", glow: "rgba(22, 140, 255, 0.25)" },
+    red: { accent: "#ff3b30", glow: "rgba(255, 59, 48, 0.25)" },
+    gold: { accent: "#ffb703", glow: "rgba(255, 183, 3, 0.25)" },
+    green: { accent: "#06d6a0", glow: "rgba(6, 214, 160, 0.25)" },
+    purple: { accent: "#9d4edd", glow: "rgba(157, 78, 221, 0.25)" }
+};
+
+// Apply saved settings on app load
+function applySavedAppearanceSettings() {
+    const savedTheme = localStorage.getItem("wolf_theme") || "blue";
+    const isCompact = localStorage.getItem("wolf_compact_mode") === "true";
+    const hasGlow = localStorage.getItem("wolf_glow_fx") !== "false"; // default true
+
+    // 1. Set Theme Accent
+    const themeConfig = cyberThemes[savedTheme] || cyberThemes.blue;
+    document.documentElement.style.setProperty("--accent", themeConfig.accent);
+    document.documentElement.style.setProperty("--accent-glow", themeConfig.glow);
+
+    // Sync selector dropdown if present
+    const themeSelector = document.getElementById("themeSelector");
+    if (themeSelector) themeSelector.value = savedTheme;
+
+    // 2. Apply Compact Density
+    const compactToggle = document.getElementById("compactModeToggle");
+    if (compactToggle) compactToggle.checked = isCompact;
+    document.body.classList.toggle("compact-density", isCompact);
+
+    // 3. Apply Glow FX
+    const glowToggle = document.getElementById("glowFxToggle");
+    if (glowToggle) glowToggle.checked = hasGlow;
+    document.body.classList.toggle("disable-glow", !hasGlow);
+}
+
+// Event Listeners for Appearance Controls
+document.addEventListener("DOMContentLoaded", () => {
+    applySavedAppearanceSettings();
+
+    const themeSelector = document.getElementById("themeSelector");
+    const compactToggle = document.getElementById("compactModeToggle");
+    const glowToggle = document.getElementById("glowFxToggle");
+
+    // Theme selector change
+    if (themeSelector) {
+        themeSelector.addEventListener("change", (e) => {
+            const selectedTheme = e.target.value;
+            localStorage.setItem("wolf_theme", selectedTheme);
+            applySavedAppearanceSettings();
+            showToast("🎨 Theme updated successfully!");
+        });
+    }
+
+    // Compact mode toggle change
+    if (compactToggle) {
+        compactToggle.addEventListener("change", (e) => {
+            const active = e.target.checked;
+            localStorage.setItem("wolf_compact_mode", active);
+            applySavedAppearanceSettings();
+            showToast(active ? "📐 Compact density enabled" : "📐 Spacious density enabled");
+        });
+    }
+
+    // Glow FX toggle change
+    if (glowToggle) {
+        glowToggle.addEventListener("change", (e) => {
+            const active = e.target.checked;
+            localStorage.setItem("wolf_glow_fx", active);
+            applySavedAppearanceSettings();
+            showToast(active ? "✨ Cyber glow FX enabled" : "✨ Cyber glow FX disabled");
+        });
+    }
+});
+
+// ========================================
+// WOLF TIMER AUDIO CHIME (Web Audio API)
+// ========================================
+
+function playTimerChime() {
+    try {
+        // Initialize browser audio context
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        const ctx = new AudioContext();
+
+        // Helper function to play a single smooth tone
+        function playTone(frequency, startTime, duration) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+
+            osc.type = "sine"; // Smooth, clean wave format
+            osc.frequency.setValueAtTime(frequency, ctx.currentTime + startTime);
+
+            // Smooth volume fade-in and fade-out to eliminate clicking
+            gain.gain.setValueAtTime(0, ctx.currentTime + startTime);
+            gain.gain.linearRampToValueAtTime(0.2, ctx.currentTime + startTime + 0.05);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startTime + duration);
+
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            osc.start(ctx.currentTime + startTime);
+            osc.stop(ctx.currentTime + startTime + duration);
+        }
+
+        // Play a pleasant two-tone cyber chime (e.g., Focus Complete or Break Over)
+        playTone(587.33, 0.0, 0.15); // D5 note
+        playTone(880.00, 0.18, 0.35); // A5 note (higher ringing finish)
+
+    } catch (e) {
+        console.warn("Audio Context blocked or unsupported by browser mobile policy:", e);
+    }
+}
+
+// ========================================
+// WOLF TIMER ALARM SYSTEM (Looping Audio)
+// ========================================
+
+let alarmAudioInterval = null;
+let sharedAudioCtx = null;
+
+function getAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+        sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+        sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+}
+
+function playAlarmLoop() {
+    if (alarmAudioInterval) return;
+
+    // Play right away
+    playSingleChime();
+
+    // Repeat every 1.5 seconds until stopped
+    alarmAudioInterval = setInterval(() => {
+        playSingleChime();
+    }, 1500);
+
+    // Show stop button
+    showAlarmStopButton();
+}
+
+function stopAlarmLoop() {
+    if (alarmAudioInterval) {
+        clearInterval(alarmAudioInterval);
+        alarmAudioInterval = null;
+    }
+    hideAlarmStopButton();
+}
+
+function playSingleChime() {
+    try {
+        const ctx = getAudioContext();
+        if (!ctx) return;
+
+        function playTone(freq, delay, duration) {
+            const now = ctx.currentTime + delay;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(freq, now);
+
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.linearRampToValueAtTime(0.3, now + 0.04);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            osc.start(now);
+            osc.stop(now + duration + 0.02);
+        }
+
+        // Two-tone cyber chime
+        playTone(587.33, 0.0, 0.22); // D5
+        playTone(880.00, 0.24, 0.42); // A5
+    } catch (e) {
+        console.warn("Audio playback issue:", e);
+    }
+}
+
+function showAlarmStopButton() {
+    const container = document.getElementById("pomoAlarmContainer");
+    if (!container) {
+        console.error("❌ #pomoAlarmContainer missing from HTML!");
+        return;
+    }
+
+    container.innerHTML = `
+        <button type="button" id="pomoStopAlarmBtn" style="width: 100%; margin-top: 10px; padding: 10px; background: #ef4444; color: #ffffff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.85rem; box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);">
+            🛑 Stop Alarm
+        </button>
+    `;
+
+    const stopBtn = document.getElementById("pomoStopAlarmBtn");
+    if (stopBtn) {
+        stopBtn.addEventListener("click", () => {
+            stopAlarmLoop();
+        });
+    }
+}
+
+function hideAlarmStopButton() {
+    const container = document.getElementById("pomoAlarmContainer");
+    if (container) {
+        container.innerHTML = "";
+    }
+}
+
+
+// ========================================
+// POMODORO FOCUS TIMER SYSTEM
+// ========================================
+
+const pomoTimerDisplay = $("#pomoTimerDisplay");
+const pomoStartBtn = $("#pomoStartBtn");
+const pomoPauseBtn = $("#pomoPauseBtn");
+const pomoResetBtn = $("#pomoResetBtn");
+const pomoFocusModeBtn = $("#pomoFocusModeBtn");
+const pomoBreakModeBtn = $("#pomoBreakModeBtn");
+const pomoModeBadge = $("#pomoModeBadge");
+
+let pomoTimerInterval = null;
+let pomoCurrentMode = "focus";
+let pomoTimeRemaining = 25 * 60;
+
+function updatePomoDisplay() {
+    if (!pomoTimerDisplay) return;
+    const minutes = Math.floor(pomoTimeRemaining / 60);
+    const seconds = pomoTimeRemaining % 60;
+    pomoTimerDisplay.textContent = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function startPomoTimer() {
+    if (pomoTimerInterval) return;
+
+    // Unlock/resume audio context on user interaction
+    getAudioContext();
+    stopAlarmLoop();
+
+    pomoTimerInterval = setInterval(() => {
+        if (pomoTimeRemaining > 0) {
+            pomoTimeRemaining--;
+            updatePomoDisplay();
+        } else {
+            clearInterval(pomoTimerInterval);
+            pomoTimerInterval = null;
+
+            if (pomoStartBtn && pomoPauseBtn) {
+                pomoStartBtn.classList.remove("hidden");
+                pomoPauseBtn.classList.add("hidden");
+            }
+
+            // Start continuous alarm & show stop button
+            playAlarmLoop();
+
+            if (pomoCurrentMode === "focus") {
+                showToast("🔔 Focus session complete! Time to take a 5-minute break.");
+                setPomoMode("break", { keepAlarm: true });
+            } else {
+                showToast("⚡ Break time over! Back into focus mode.");
+                setPomoMode("focus", { keepAlarm: true });
+            }
+        }
+    }, 1000);
+
+    if (pomoStartBtn && pomoPauseBtn) {
+        pomoStartBtn.classList.add("hidden");
+        pomoPauseBtn.classList.remove("hidden");
+    }
+}
+
+function pausePomoTimer() {
+    if (pomoTimerInterval) {
+        clearInterval(pomoTimerInterval);
+        pomoTimerInterval = null;
+    }
+    if (pomoStartBtn && pomoPauseBtn) {
+        pomoStartBtn.classList.remove("hidden");
+        pomoPauseBtn.classList.add("hidden");
+    }
+}
+
+function resetPomoTimer() {
+    pausePomoTimer();
+    stopAlarmLoop();
+    pomoTimeRemaining = pomoCurrentMode === "focus" ? 25 * 60 : 5 * 60;
+    updatePomoDisplay();
+}
+
+function setPomoMode(mode, options = {}) {
+    const { keepAlarm = false } = options;
+    pausePomoTimer();
+    if (!keepAlarm) {
+        stopAlarmLoop();
+    }
+    pomoCurrentMode = mode;
+
+    if (mode === "focus") {
+        pomoTimeRemaining = 25 * 60;
+        if (pomoModeBadge) pomoModeBadge.textContent = "25M FOCUS";
+        if (pomoFocusModeBtn) {
+            pomoFocusModeBtn.style.background = "var(--accent)";
+            pomoFocusModeBtn.style.color = "#07111f";
+        }
+        if (pomoBreakModeBtn) {
+            pomoBreakModeBtn.style.background = "transparent";
+            pomoBreakModeBtn.style.color = "var(--text)";
+        }
+    } else {
+        pomoTimeRemaining = 5 * 60;
+        if (pomoModeBadge) pomoModeBadge.textContent = "5M BREAK";
+        if (pomoBreakModeBtn) {
+            pomoBreakModeBtn.style.background = "var(--accent)";
+            pomoBreakModeBtn.style.color = "#07111f";
+        }
+        if (pomoFocusModeBtn) {
+            pomoFocusModeBtn.style.background = "transparent";
+            pomoFocusModeBtn.style.color = "var(--text)";
+        }
+    }
+
+    updatePomoDisplay();
+}
+
+if (pomoStartBtn) pomoStartBtn.addEventListener("click", startPomoTimer);
+if (pomoPauseBtn) pomoPauseBtn.addEventListener("click", pausePomoTimer);
+if (pomoResetBtn) pomoResetBtn.addEventListener("click", resetPomoTimer);
+
+if (pomoFocusModeBtn) pomoFocusModeBtn.addEventListener("click", () => setPomoMode("focus"));
+if (pomoBreakModeBtn) pomoBreakModeBtn.addEventListener("click", () => setPomoMode("break"));
+
 // ========================================
 // 🐺 SYNCHRONIZED BOOT & AUTH HANDOFF
 // ========================================
@@ -3686,4 +4186,5 @@ window.addEventListener('offline', () => {
     console.log("⚡ Connection lost. Running in local offline mode.");
     showToast ? showToast("Offline mode - using local storage", "info") : console.log("Offline mode");
 });
+
 

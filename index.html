@@ -202,14 +202,7 @@
                 <div class="header-actions-group">
                     <button type="button" id="openShortcutsModal" class="shortcuts-trigger-btn" title="Keyboard Shortcuts">
                         ⌨️ Shortcuts
-                    </button>
-                    <div class="theme-picker-container">
-                        <label for="themeSelect"><span>🎨 Theme</span></label>
-                        <select id="themeSelect">
-                            <option value="wolf-cyber">🐺 Wolf Cyber (Blue)</option>
-                            <option value="emerald-hacker">🐍 Emerald Hacker (Green)</option>
-                            <option value="crimson-alpha">🩸 Crimson Alpha (Red)</option>
-                        </select>
+                    
                     </div>             
                 </div>
             </div>
@@ -310,7 +303,12 @@
 
             <div id="projectList" class="project-grid"></div>
         </section>
-
+         <footer id="dynamicWolfFooter" class="wolf-dynamic-footer">
+    <div class="footer-badge">
+        <span class="footer-wolf-icon">🐺</span>
+        <span id="footerQuoteText">Loading mission status...</span>
+    </div>
+</footer>
     </main>
   
     <!-- WOLF EXPORT PAGE -->
@@ -368,6 +366,7 @@
         <div class="export-controls">
             <button id="copyExportNote" type="button">📋 Copy Note</button>
             <button id="downloadExportPdf" type="button">📄 Export as PDF</button>
+            
             <button id="closeExportView" type="button">← Back</button>
         </div>
 
@@ -456,10 +455,13 @@
             <button type="button" id="pomoResetBtn" class="file-delete-btn" style="padding: 4px 10px; font-size: 0.75rem;">↺ Reset</button>
         </div>
 
-        <div style="display: flex; gap: 4px; justify-content: center;">
+        <div style="display: flex; gap: 4px; justify-content: center; margin-bottom: 4px;">
             <button type="button" id="pomoFocusModeBtn" class="view-toggle-btn active" style="padding: 2px 8px; font-size: 0.68rem; border-radius: 4px; background: var(--accent); color: #07111f; border: none; font-weight: 600; cursor: pointer;">Focus (25m)</button>
             <button type="button" id="pomoBreakModeBtn" class="view-toggle-btn" style="padding: 2px 8px; font-size: 0.68rem; border-radius: 4px; background: transparent; color: var(--text); border: none; font-weight: 600; cursor: pointer;">Break (5m)</button>
         </div>
+
+        <!-- 🐺 CORRECTED LOCATION: Sits cleanly at the bottom of the widget card -->
+        <div id="pomoAlarmContainer"></div>
     </div>
 
     <!-- 3. SIDEBAR FOOTER (WORKSPACE STATUS) -->
@@ -512,7 +514,7 @@
     </section>
 </div>
 
-          <!--SETTINGS WORKSPACE VIEW-->
+<!--SETTINGS WORKSPACE VIEW-->
 <div id="settingsView" class="workspace-tab-view hidden">
     <section class="workspace-section">
         <div class="section-header-flex" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
@@ -543,96 +545,159 @@
                     <button type="button" id="settingsResetBtn" class="file-delete-btn">⚠️ Factory Reset</button>
                 </div>
             </div> 
-          <!-- WORKSPACE BACKUP & RESTORE PANEL -->
-        <div class="backup-restore-section">
-            <div class="backup-actions-card">
-                <div>
-                    <h3>🛡️ Workspace Data Backup</h3>
-                    <p>Export or restore your projects, tasks, and notes securely.</p>
-                </div>
-                <div class="backup-buttons">
-                    <button type="button" id="exportBackupBtn" class="secondary-btn">📥 Export Backup</button>
-                    <label for="importBackupInput" class="import-file-label secondary-btn">
-                        📤 Restore Backup
-                    </label>
-                    <input type="file" id="importBackupInput" accept=".json" style="display: none;">
+
+            <!-- WORKSPACE BACKUP & RESTORE PANEL -->
+            <div class="settings-card">
+                <div class="backup-actions-card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h3>🛡️ Workspace Data Backup</h3>
+                        <p class="settings-desc" style="margin: 4px 0 0 0;">Export or restore your projects, tasks, and notes securely.</p>
+                    </div>
+                    <div class="backup-buttons" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" id="exportBackupBtn" class="file-download-btn">📥 Export Backup</button>
+                        <label for="importBackupInput" class="file-download-btn" style="cursor: pointer; display: inline-flex; align-items: center;">
+                            📤 Restore Backup
+                        </label>
+                        <input type="file" id="importBackupInput" accept=".json" style="display: none;">
+                    </div>
                 </div>
             </div>
-        </div>
-            <!-- APPEARANCE & PREFERENCES CARD -->
+
+            <!-- APPEARANCE & THEMES CARD -->
             <div class="settings-card">
                 <h3>🎨 Appearance & Themes</h3>
                 <p class="settings-desc">Customize your command-center cyber visual environment.</p>
-                
-                <div style="margin-top: 16px; display: flex; align-items: center; justify-content: space-between;">
-                    <span style="font-size: 0.9rem; font-weight: 600; color: var(--text);">Active Visual Theme</span>
-                    <span style="font-size: 0.85rem; color: var(--accent); font-family: monospace;">Synced with Header</span>
+
+                <div class="appearance-controls" style="margin-top: 16px; display: flex; flex-direction: column; gap: 14px;">
+                    
+                    <!-- Theme Palette Selector -->
+                    <div class="control-group">
+                        <div class="theme-picker-container" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+                            <label for="themeSelect"><span style="font-size: 0.85rem; color: var(--muted); font-weight: 600;">🌐 Color Palette</span></label>
+                            <select id="themeSelect" style="width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 10px 12px; border-radius: 8px; font-size: 0.9rem; outline: none; cursor: pointer;">
+                                <option value="wolf-cyber">🐺 Wolf Cyber (Electric Blue)</option>
+                                <option value="emerald-hacker">🟢 Emerald Matrix (Neon Green)</option>
+                                <option value="crimson-alpha">🔴 Crimson Protocol (Neon Red)</option>
+                                <option value="golden-alpha">🥇 Golden Alpha (Cyber Amber)</option>
+                                <option value="obsidian-black">⚫ Obsidian Stealth (Pitch Black)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- UI Layout Density Toggle -->
+                    <div class="control-group" style="display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border);">
+                        <div>
+                            <span style="font-size: 0.9rem; font-weight: 600; color: var(--text); display: block;">Compact Density</span>
+                            <span style="font-size: 0.75rem; color: var(--muted);">Tighter padding for mobile workflow</span>
+                        </div>
+                        <input type="checkbox" id="compactModeToggle" style="width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer;" />
+                    </div>
+
+                    <!-- Ambient Glow FX Toggle -->
+                    <div class="control-group" style="display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border);">
+                        <div>
+                            <span style="font-size: 0.9rem; font-weight: 600; color: var(--text); display: block;">Cyber Glow FX</span>
+                            <span style="font-size: 0.75rem; color: var(--muted);">Enable box-shadows & border highlights</span>
+                        </div>
+                        <input type="checkbox" id="glowFxToggle" checked style="width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer;" />
+                    </div>
+
                 </div>
             </div>
-          <!-- ACCOUNT & PERSONAL DETAILS CARD -->
-<div class="settings-card" style="margin-top: 20px;">
-    <h3>👤 Account & Profile</h3>
-    <p class="settings-desc">Manage your workspace identity and session.</p>
 
-    <!-- LOGGED IN USER STATE (Will dynamically show after Auth module) -->
-    <div id="userProfileBlock" class="user-profile-block" style="margin-top: 16px; padding: 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: space-between;">
-        <div style="display: flex; align-items: center; gap: 12px;">
-            <div id="userAvatar" style="width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: #07111f; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.1rem;">
-                W
-            </div>
-            <div>
-                <div id="userNameDisplay" style="font-weight: 700; color: var(--text); font-size: 0.95rem;">Wolf User</div>
-                <div id="userEmailDisplay" style="font-size: 0.8rem; color: var(--muted);">guest@wolfworkspace.local</div>
-            </div>
-        </div>
-
-        <button type="button" id="logoutBtn" class="file-delete-btn" style="padding: 8px 14px; font-size: 0.85rem;">
-            🚪 Log Out
-        </button>
-    </div>
-</div>
-            <!-- APP INFORMATION CARD -->
+            <!-- ACCOUNT & PERSONAL DETAILS CARD -->
             <div class="settings-card">
-                <h3>🐺 About Wolf Workspace</h3>
-                <p class="settings-desc">High-performance local-first project management system.</p>
-                
-                <div class="app-info-list" style="margin-top: 16px; display: grid; gap: 8px; font-size: 0.85rem; color: var(--muted);">
-                    <div>Architecture: <strong style="color: var(--text);">Vanilla JS + LocalStorage</strong></div>
-                    <div>Branding & Watermark: <strong style="color: var(--accent);">@building_yourself_</strong></div>
-                    <div>Status: <strong style="color: #4ade80;">Fully Operational</strong></div>
+                <h3>👤 Account & Profile</h3>
+                <p class="settings-desc">Manage your workspace identity and session.</p>
+
+                <div id="userProfileBlock" class="user-profile-block" style="margin-top: 16px; padding: 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <div id="userAvatar" style="width: 42px; height: 42px; border-radius: 50%; background: var(--accent); color: #07111f; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.1rem;">
+                            W
+                        </div>
+                        <div>
+                            <div style="font-weight: 700; color: var(--text); font-size: 0.95rem;">
+                                <span id="userNameDisplay">Wolf User</span>
+                                <input type="text" id="userNameInput" style="display: none; background: #07111f; border: 1px solid var(--accent); color: var(--text); padding: 2px 6px; border-radius: 4px; font-size: 0.9rem; outline: none; width: 130px;" />
+                            </div>
+                            <div id="userEmailDisplay" style="font-size: 0.8rem; color: var(--muted);">guest@wolfworkspace.local</div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; gap: 8px;">
+                        <button type="button" id="editProfileBtn" class="file-delete-btn" style="padding: 8px 14px; font-size: 0.85rem; background: var(--surface, #1e263d); color: var(--text); border: 1px solid var(--border); cursor: pointer;">✏️ Edit</button>
+                        <button type="button" id="saveProfileBtn" class="file-delete-btn" style="display: none; padding: 8px 14px; font-size: 0.85rem; background: var(--accent); color: #07111f; font-weight: 700; border: none; cursor: pointer;">💾 Save</button>
+                        <button type="button" id="logoutBtn" class="file-delete-btn" style="padding: 8px 14px; font-size: 0.85rem; cursor: pointer;">🚪 Log Out</button>
+                    </div>
                 </div>
             </div>
-          <!-- TRASH BIN MANAGEMENT CARD -->
-<div class="settings-card" style="margin-top: 20px;">
-    <h3>🗑️ Trash Bin & Recovery</h3>
-    <p class="settings-desc">Deleted projects are temporarily stored here before permanent removal.</p>
+
+          <!-- APP INFORMATION CARD -->
+<div class="settings-card">
+    <h3>🐺 About Wolf Workspace</h3>
     
-    <div style="margin-top: 16px; display: flex; align-items: center; justify-content: space-between;">
-        <span id="trashCountText" style="font-size: 0.9rem; font-weight: 600; color: var(--text);">0 items in trash</span>
-        <div style="display: flex; gap: 8px;">
-            <button type="button" id="viewTrashBtn" class="file-download-btn">View Trash</button>   
+    <div class="app-info-list" style="margin-top: 14px; display: grid; gap: 10px; font-size: 0.85rem; color: var(--muted);">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span>Architecture:</span>
+            <strong style="color: var(--text);">Vanilla JS + LocalStorage</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span>Environment:</span>
+            <strong style="color: var(--text);">Mobile-First (Acode / Termux)</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span>AI Knowledge Core:</span>
+            <strong style="color: var(--accent);">RAG Module (Pending)</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span>Branding & Watermark:</span>
+            <strong style="color: var(--accent);">@building_yourself_</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 6px; border-top: 1px solid var(--border);">
+            <span>System Status:</span>
+            <strong style="color: #4ade80; display: flex; align-items: center; gap: 5px;">
+                <span style="width: 6px; height: 6px; background: #4ade80; border-radius: 50%; box-shadow: 0 0 6px #4ade80;"></span> 
+                Fully Operational
+            </strong>
         </div>
     </div>
 </div>
-<!-- FEEDBACK & DEVELOPER AREA -->
-<div class="settings-card" style="margin-top: 20px;">
-    <h3>💬 Feedback & Support</h3>
-    <p class="settings-desc">Have a suggestion or found a bug? Send feedback directly to the developer.</p>
-    
-    <form id="feedbackForm" style="margin-top: 16px; display: grid; gap: 12px;">
-        <input type="email" id="feedbackUserEmail" placeholder="Your Email (optional)" style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--text); font-family: inherit; font-size: 0.9rem;">
-        <textarea id="feedbackInput" rows="3" placeholder="Type your feedback or bug report here..." required style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; color: var(--text); font-family: inherit; font-size: 0.9rem; resize: vertical;"></textarea>
-        <button type="submit" id="sendFeedbackBtn" class="file-download-btn" style="justify-self: start; background: var(--accent); color: #07111f; border-color: var(--accent); font-weight: 600;">
-            Send Feedback 🚀
-        </button>
-    </form>
-</div>
+
+            <!-- TRASH BIN MANAGEMENT CARD -->
+            <div class="settings-card">
+                <h3>🗑️ Trash Bin & Recovery</h3>
+                <p class="settings-desc">Deleted projects are temporarily stored here before permanent removal.</p>
+                <div style="margin-top: 16px; display: flex; align-items: center; justify-content: space-between;">
+                    <span id="trashCountText" style="font-size: 0.9rem; font-weight: 600; color: var(--text);">0 items in trash</span>
+                    <div style="display: flex; gap: 8px;">
+                        <button type="button" id="viewTrashBtn" class="file-download-btn">View Trash</button>   
+                    </div>
+                </div>
+            </div>
+
+            <!-- FEEDBACK & DEVELOPER AREA -->
+            <div class="settings-card">
+                <h3>💬 Feedback & Support</h3>
+                <p class="settings-desc">Have a suggestion or found a bug? Send feedback directly to the developer.</p>
+                <form id="feedbackForm" style="margin-top: 16px; display: grid; gap: 12px;">
+                    <input type="email" id="feedbackUserEmail" placeholder="Your Email (optional)" style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--text); font-family: inherit; font-size: 0.9rem;">
+                    <textarea id="feedbackInput" rows="3" placeholder="Type your feedback or bug report here..." required style="background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; color: var(--text); font-family: inherit; font-size: 0.9rem; resize: vertical;"></textarea>
+                    <button type="submit" id="sendFeedbackBtn" class="file-download-btn" style="justify-self: start; background: var(--accent); color: #07111f; border-color: var(--accent); font-weight: 600;">
+                        Send Feedback 🚀
+                    </button>
+                </form>
+            </div>
 
         </div>
+                      <footer id="dynamicWolfFooter" class="wolf-dynamic-footer">
+    <div class="footer-badge">
+        <span class="footer-wolf-icon">🐺</span>
+        <span id="taskFooterQuoteText">Loading mission status...</span>
+    </div>
+</footer>
     </section>
 </div>
-
-                        <!-- TASK SECTION -->
+                      <!-- TASK SECTION -->
             <section id="tasksSection" class="workspace-section">
                 <!-- VIEW SWITCHER TOOLBAR -->
                 <div class="tasks-view-toolbar" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
@@ -713,6 +778,12 @@
                     </div>
 
                 </div>
+                 <footer id="dynamicWolfFooter" class="wolf-dynamic-footer">
+    <div class="footer-badge">
+        <span class="footer-wolf-icon">🐺</span>
+        <span id="taskFooterQuoteText">Loading mission status...</span>
+    </div>
+</footer>
             </section>
 
              
@@ -1109,7 +1180,7 @@
         </div>
     </div>
 </div>
-<div id="appLoader">...</div>
+<div id="appLoader"></div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="app.js" defer></script>
 
