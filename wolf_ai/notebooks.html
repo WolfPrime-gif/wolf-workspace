@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wolf AI — Notebooks</title>
+  <link rel="stylesheet" href="./notebooks.css" />
+</head>
+<body>
+  <div class="nb-shell">
+    <header class="nb-header">
+      <div class="nb-header-left">
+        <a class="nb-back-btn" href="./chat_ui.html">← Chat</a>
+        <div>
+          <div class="nb-title">WOLF NOTEBOOKS</div>
+          <div class="nb-sub">App: wolf_workspace · User: user_alice</div>
+        </div>
+      </div>
+    </header>
+
+    <main class="nb-content">
+      <section class="nb-card">
+        <h2 class="nb-section-title">Add to Existing Notebook</h2>
+        <form class="nb-form" id="add-note-form">
+          <label class="nb-label" for="nb-select">Notebook Collection</label>
+          <select class="nb-select" id="nb-select" required></select>
+
+          <label class="nb-label" for="nb-item-title">Title</label>
+          <input
+            class="nb-input"
+            id="nb-item-title"
+            type="text"
+            placeholder="Note title..."
+          />
+
+          <label class="nb-label" for="nb-item-content">Content / Note</label>
+          <textarea
+            class="nb-textarea"
+            id="nb-item-content"
+            rows="3"
+            placeholder="Write note content..."
+            required
+          ></textarea>
+
+       <div class="nb-form-actions">
+  <button type="submit" id="nb-save-btn" class="nb-primary-btn">
+    + Save to Notebook
+  </button>
+
+  <input
+    type="file"
+    id="nb-doc-input"
+    accept=".pdf,.txt,.md,.markdown,.json,.csv,.js,.mjs,.cjs,.ts,.jsx,.tsx,.py,.html,.htm,.css,.scss,.sql,.yaml,.yml,.xml,.sh,.bash,.c,.cpp,.h,.hpp,.java,.kt,.go,.rs,.php,.rb,.swift,.toml,.ini,.log"
+    multiple
+    hidden
+  />
+  <button type="button" id="nb-upload-doc-btn" class="nb-upload-btn">
+    <span aria-hidden="true">📎</span>
+    <span>Upload PDF / Code</span>
+  </button>
+</div>
+<div id="nb-upload-status" class="nb-upload-status" aria-live="polite"></div>
+
+        </form>
+      </section>
+
+<div class="nb-create-collection-card">
+  <label for="nb-new-collection-input" class="nb-create-collection-label">
+    New Collection
+  </label>
+  <div class="nb-create-collection-row">
+    <input
+      type="text"
+      id="nb-new-collection-input"
+      class="nb-input"
+      placeholder="e.g. Study Notes, Backend..."
+    />
+    <button type="button" id="nb-create-collection-btn" class="nb-add-collection-btn">
+      + Add
+    </button>
+  </div>
+</div>
+
+      <section class="nb-card">
+        <div class="nb-card-head">
+          <h2 class="nb-section-title">Notebook Collections</h2>
+          <span class="nb-hint">Tap title to view</span>
+        </div>
+        <div class="nb-list" id="notebook-collections-list"></div>
+      </section>
+    </main>
+    <div class="nb-modal-backdrop" id="edit-modal-backdrop"></div>
+    <div class="nb-modal" id="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
+      <div class="nb-modal-title" id="edit-modal-title">Edit Note</div>
+      <label class="nb-label" for="edit-note-title">Title</label>
+      <input class="nb-input" id="edit-note-title" type="text" />
+      <label class="nb-label" for="edit-note-content">Content / Note</label>
+      <textarea class="nb-textarea" id="edit-note-content" rows="4"></textarea>
+      <div class="nb-modal-actions">
+        <button class="nb-cancel-btn" id="cancel-edit-btn" type="button">Cancel</button>
+        <button class="nb-primary-btn" id="save-edit-btn" type="button" style="width:auto;padding:0 16px;height:34px;margin-top:0;">Save</button>
+      </div>
+    </div>
+
+    <div class="nb-modal-backdrop" id="delete-modal-backdrop"></div>
+    <div class="nb-modal" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+      <div class="nb-modal-title" id="delete-modal-title">Confirm Delete</div>
+      <div class="nb-modal-desc" id="delete-modal-desc">Are you sure you want to delete this item?</div>
+      <div class="nb-modal-actions">
+        <button class="nb-cancel-btn" id="cancel-delete-btn" type="button">Cancel</button>
+        <button class="nb-confirm-del-btn" id="confirm-delete-btn" type="button">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./notebooks.js"></script>
+</body>
+</html>

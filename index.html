@@ -30,15 +30,12 @@
         measurementId: "G-8J3X72PK05"
       };
 
-      // Initialize Firebase & Auth
+      // Initialize Firebase & Auth//
       firebase.initializeApp(firebaseConfig);
       const auth = firebase.auth();
       const db = firebase.firestore();
 
     </script>
-
-
-</head>
 
 <body>
 <!-- WOLF WORKSPACE SPLASH LOADER -->
@@ -206,6 +203,9 @@
                     </div>             
                 </div>
             </div>
+
+</head>
+
         </header>
 
       <!-- DASHBOARD HEADER TITLE AREA -->
@@ -434,11 +434,19 @@
             <span class="nav-icon">📁</span>
             <span class="nav-text">Files</span>
         </button>
+      <button type="button" class="nav-item nav-item--wolf-ai" data-section="ai">
+  <span class="nav-left">
+    <span class="nav-icon" aria-hidden="true">🐺</span>
+    <span class="nav-label">Wolf AI</span>
+  </span>
+  <span class="wolf-ai-badge">AI</span>
+</button>
 
         <button type="button" class="nav-item" data-section="settings">
             <span class="nav-icon">⚙️</span>
             <span class="nav-text">Settings</span>
         </button>
+       
     </nav>
         <!-- POMODORO FOCUS TIMER WIDGET -->
     <div class="sidebar-pomodoro-widget" style="padding: 12px; margin: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; text-align: center;">
@@ -647,7 +655,7 @@
         </div>
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <span>AI Knowledge Core:</span>
-            <strong style="color: var(--accent);">RAG Module (Pending)</strong>
+            <strong style="color: var(--accent);">RAG Module (Fully Operational)</strong>
         </div>
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <span>Branding & Watermark:</span>
@@ -737,9 +745,12 @@
                     </div>
 
                     <div class="form-group">
-                        <label for="taskDueDate">Deadline (Optional)</label>
-                        <input type="date" id="taskDueDate">
-                    </div>
+    <label for="taskDueDate">Deadline (Optional)</label>
+    <input type="date" id="taskDueDate">
+    <small style="display: block; margin-top: 4px; font-size: 0.72rem; color: var(--muted);">
+        Format: MM/DD/YYYY (pick from calendar)
+    </small>
+</div>
 
                     <button type="submit">+ Add Task</button>
                 </form>
@@ -778,15 +789,31 @@
                     </div>
 
                 </div>
-                 <footer id="dynamicWolfFooter" class="wolf-dynamic-footer">
+                    <footer id="dynamicWolfFooter" class="wolf-dynamic-footer">
     <div class="footer-badge">
         <span class="footer-wolf-icon">🐺</span>
         <span id="taskFooterQuoteText">Loading mission status...</span>
     </div>
 </footer>
+                
             </section>
 
-             
+<!--AI HANDLE INSIDE SIDEBAR-->
+<section id="aiSection" class="workspace-section hidden">
+  <div id="wolf-ai-panel" class="ws-ai-panel">
+    <div class="ws-ai-panel-header">
+      <span>Wolf AI Assistant</span>
+      <button id="close-wolf-ai-btn" type="button" aria-label="Close Wolf AI">✕</button>
+    </div>
+    <iframe
+      id="wolf-ai-frame"
+      src="./wolf_ai/chat_ui.html"
+      title="Wolf AI"
+      class="ws-ai-frame"
+    ></iframe>
+  </div>
+</section>
+
             <!-- PROJECT NOTES SECTION -->
             <section id="notesSection" class="workspace-section hidden">
                 <h2>📝 Project Notes</h2>
@@ -933,42 +960,61 @@
     </div>
 
     <!-- KEYBOARD SHORTCUTS MODAL -->
-  <div id="shortcutsModal" class="modal hidden">
-      <div class="modal-content">
-          <div class="modal-header">
-              <h2>⌨️ Keyboard Shortcuts</h2>
-              <button id="closeShortcutsModal" type="button" aria-label="Close">×</button>
-          </div>
+<div id="shortcutsModal" class="modal hidden">
+    <div class="modal-content" style="max-height: 85vh; overflow-y: auto;">
+        <div class="modal-header">
+            <h2>⌨️ Keyboard Shortcuts</h2>
+            <button id="closeShortcutsModal" type="button" aria-label="Close">×</button>
+        </div>
 
-                    <div class="shortcuts-list">
-              <div class="shortcut-item">
-                  <span>Open Command Palette</span>
-                  <kbd>Ctrl + Shift + P</kbd>
-              </div>
-              <div class="shortcut-item">
-                  <span>Quick Capture Task/Note</span>
-                  <kbd>Shift + N</kbd>
-              </div>
-              <div class="shortcut-item">
-                  <span>Focus Global Search</span>
-                  <kbd>/</kbd> or <kbd>Ctrl + K</kbd>
-              </div>
-              <div class="shortcut-item">
-                  <span>Focus New Project Input</span>
-                  <kbd>N</kbd>
-              </div>
-              <div class="shortcut-item">
-                  <span>Close Modals / Sidebar</span>
-                  <kbd>Esc</kbd>
-              </div>
-          </div>
-          </div>
+        <div class="shortcuts-list">
+            <div class="shortcut-item">
+                <span>Open Command Palette</span>
+                <kbd>Ctrl + Shift + P</kbd>
+            </div>
+            <div class="shortcut-item">
+                <span>Quick Capture Task/Note</span>
+                <kbd>Shift + N</kbd>
+            </div>
+            <div class="shortcut-item">
+                <span>Focus Global Search</span>
+                <span><kbd>/</kbd> or <kbd>Ctrl + K</kbd></span>
+            </div>
+            <div class="shortcut-item">
+                <span>Focus New Project Input</span>
+                <kbd>N</kbd>
+            </div>
+            <div class="shortcut-item">
+                <span>Open Shortcuts Help</span>
+                <kbd>?</kbd>
+            </div>
+            <div class="shortcut-item">
+                <span>Close Modals / Sidebar</span>
+                <kbd>Esc</kbd>
+            </div>
 
-          <div class="modal-actions" style="margin-top: 24px;">
-              <button type="button" id="closeShortcutsBtn" class="secondary-btn" style="width: 100%;">Got it</button>
-          </div>
-      </div>
-  </div>
+            <!-- THEME-AWARE SUPPORTED FEATURES CARDS (MATCHING .shortcut-item) -->
+            <div class="shortcut-item" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+                <div style="font-weight: 700; color: var(--accent); font-size: 0.85rem;">⌨️ Shortcuts &amp; Commands</div>
+                <div style="font-size: 0.78rem; line-height: 1.45; color: var(--muted);">
+                    Global hotkeys (<kbd>Ctrl+Shift+P</kbd>, <kbd>Shift+N</kbd>, <kbd>/</kbd>, <kbd>Ctrl+K</kbd>, <kbd>N</kbd>, <kbd>?</kbd>, <kbd>Esc</kbd>) plus Command Palette search, arrow/Enter selection, and touch/mobile controls.
+                </div>
+            </div>
+
+            <div class="shortcut-item" style="flex-direction: column; align-items: flex-start; gap: 6px;">
+                <div style="font-weight: 700; color: var(--accent); font-size: 0.85rem;">🧠 Local Knowledge, Data &amp; Tools</div>
+                <div style="font-size: 0.78rem; line-height: 1.45; color: var(--muted);">
+                    Projects, tasks, compact notes (with URL detection), files, trash recovery, JSON backup/export, theme switching, and Pomodoro timer with looping alarm &amp; stop button stored locally in <kbd>localStorage</kbd>.
+                </div>
+            </div>
+        </div>
+
+        <div class="modal-actions" style="margin-top: 20px;">
+            <button type="button" id="closeShortcutsBtn" class="secondary-btn" style="width: 100%;">Got it</button>
+        </div>
+    </div>
+</div>
+
   <!-- CUSTOM REUSABLE CONFIRMATION MODAL -->
 <div id="confirmModal" class="modal hidden">
     <div class="modal-content confirm-modal-content">
@@ -1166,6 +1212,7 @@
     </div>
 </div>
 
+
 <!-- GLOBAL COMMAND PALETTE MODAL -->
 <div id="commandPaletteModal" class="modal hidden">
     <div class="modal-content command-palette-content" style="max-width: 600px; padding: 16px;">
@@ -1182,7 +1229,8 @@
 </div>
 <div id="appLoader"></div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="app.js" defer></script>
+    
+<script type="module" src="./app.js"></script>
 
 </body>
 </html>

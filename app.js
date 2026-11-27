@@ -1,5 +1,11 @@
 "use strict";
 
+import {
+  getActiveWorkspaceUser,
+  handleWorkspaceAction,
+  registerWorkspaceActionHandler,
+} from "./wolf_workspace_bridge.js";
+
 // ========================================
 // WOLF WORKSPACE — APPLICATION ENGINE
 // ========================================
@@ -244,6 +250,35 @@ async function syncProjectsFromCloud() {
 
 
 // 2. Unified save function (Saves locally first using user-specific key, then syncs to Cloud)
+function sanitizeForFirestore(value, insideArray = false) {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (typeof value === "number") {
+        return Number.isFinite(value) ? value : null;
+    }
+    if (typeof value === "string" || typeof value === "boolean") {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        // Firestore forbids arrays directly inside another array
+        if (insideArray) {
+            return value
+                .map((item) => (item === null || item === undefined ? "" : String(item)))
+                .join(", ");
+        }
+        return value.map((item) => sanitizeForFirestore(item, true));
+    }
+    if (typeof value === "object") {
+        const cleanObj = {};
+        for (const [k, v] of Object.entries(value)) {
+            if (typeof v === "function" || v === undefined) continue;
+            cleanObj[k] = sanitizeForFirestore(v, false);
+        }
+        return cleanObj;
+    }
+    return String(value);
+}
 async function saveProjects() {
     saveProjectsToLocal(); // Instant local save
 
@@ -251,17 +286,26 @@ async function saveProjects() {
     if (!user) return true;
 
     try {
+        const safeProjects = sanitizeForFirestore(projects, false);
         const docRef = db.collection("users").doc(user.uid).collection("workspace").doc("projectsData");
         await docRef.set({
-            projects: projects,
+            projects: safeProjects,
             updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         });
-        return true;  
-    } catch (error) {  
-        console.error("Unable to save projects to Cloud:", error);  
-        showToast("⚠️ Cloud sync failed. Changes saved locally.", false);  
-        return false;  
+        return true;
+    } catch (error) {
+        console.error("Unable to save projects to Cloud:", error);
+        showToast("⚠️ Cloud sync failed. Changes saved locally.", false);
+        return false;
     }
+}
+function getCurrentActiveProjectId() {
+  if (activeProjectId) return activeProjectId;
+  try {
+    return localStorage.getItem(getUserStorageKey("activeProjectId")) || null;
+  } catch {
+    return null;
+  }
 }
 
 // ========================================
@@ -535,7 +579,8 @@ function showDashboard() {
     if (typeof renderDashboard === 'function') {
         renderDashboard();  
     }
-    
+    localStorage.removeItem(getUserStorageKey("activeProjectId"));
+
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -555,6 +600,7 @@ function openProject(projectId) {
 
     if (dashboardView) dashboardView.classList.add("hidden");
     if (projectWorkspace) projectWorkspace.classList.remove("hidden");
+    localStorage.setItem(getUserStorageKey("activeProjectId"), projectId);
 
     resetWorkspaceToTasks();
     renderWorkspace(); 
@@ -566,7 +612,7 @@ function resetWorkspaceToTasks() {
     const filesSection = document.getElementById("filesSection");
     const settingsSection = document.getElementById("settingsView");
     const projectDetailsBlock = document.querySelector(".project-details");
-
+    
     if (tasksSection) tasksSection.classList.add("hidden");
     if (notesSection) notesSection.classList.add("hidden");
     if (filesSection) filesSection.classList.add("hidden");
@@ -574,6 +620,12 @@ function resetWorkspaceToTasks() {
 
     if (tasksSection) tasksSection.classList.remove("hidden");
     if (projectDetailsBlock) projectDetailsBlock.classList.remove("hidden");
+    if (aiSection) aiSection.classList.add("hidden");
+    document.body.classList.remove("ai-fullscreen-active");
+     if (quickCaptureFab) {
+  quickCaptureFab.classList.remove("hidden");
+  quickCaptureFab.style.display = "";
+}
 
     document.querySelectorAll("#projectSidebar .nav-item").forEach(item => {
         item.classList.toggle("active", item.getAttribute("data-section") === "tasks");
@@ -598,7 +650,7 @@ function renderWorkspace() {
         showDashboard();  
         return;  
     }  
-
+    
     // Safely assign text content with fallbacks
     const wsName = document.getElementById("workspaceProjectName");
     const wsDesc = document.getElementById("workspaceProjectDescription");
@@ -776,67 +828,7 @@ workspaceTaskForm.addEventListener("submit", event => {
     workspaceTaskInput.focus();
 });
 
-function renderTasks() {
-    workspaceTaskList.replaceChildren();
-    const project = getActiveProject();
-    if (!project) return;
-
-    if (project.tasks.length === 0) {
-        workspaceTaskList.appendChild(createElement("div", "empty-state", "No tasks yet. Add your first task above."));
-        return;
-    }
-
-    const today = new Date();
-    const todayString = today.getFullYear() + "-" +
-        String(today.getMonth() + 1).padStart(2, "0") + "-" +
-        String(today.getDate()).padStart(2, "0");
-
-    project.tasks.forEach(task => {
-        const item = createElement("article", task.completed ? "task-item completed" : "task-item");
-
-        const checkbox = createElement("input", "task-checkbox");
-        checkbox.type = "checkbox";
-        checkbox.checked = task.completed;
-        checkbox.addEventListener("change", () => {
-            task.completed = checkbox.checked;
-            task.status = checkbox.checked ? "completed" : "todo"; // <--- Add this line to keep Kanban & List in sync!
-            saveProjects();
-            renderTasks();
-            updateProjectProgress();
-            renderDashboard();
-        });
-
-
-        const content = createElement("div", "task-item-content");
-        content.appendChild(createElement("div", "task-description", task.text));
-
-        const priority = ["high", "medium", "low"].includes(task.priority) ? task.priority : "medium";
-        content.appendChild(createElement("span", `task-priority priority-${priority}`, priority.toUpperCase() + " PRIORITY"));
-
-        if (task.dueDate) {
-            const deadline = createElement("div", "task-deadline");
-            deadline.textContent = `📅 Due: ${task.dueDate}`;
-            if (!task.completed && task.dueDate < todayString) {
-                deadline.classList.add("task-overdue");
-                deadline.textContent += " — OVERDUE";
-            } else if (!task.completed && task.dueDate === todayString) {
-                deadline.classList.add("task-due-today");
-                deadline.textContent += " — DUE TODAY";
-            }
-            content.appendChild(deadline);
-        }
-
-        const actions = createElement("div", "task-actions");
-        actions.append(
-            createButton("Edit", "edit-task-button", () => openEditTaskModal(task.id)),
-            createButton("Delete", "delete-task-button", () => openDeleteTaskModal(task.id))
-        );
-
-        item.append(checkbox, content, actions);
-        workspaceTaskList.appendChild(item);
-    });
-}
-
+    
 function updateProjectProgress() {
     const project = getActiveProject();
     if (!project) {  
@@ -985,40 +977,47 @@ const notesSection = $("#notesSection");
 const filesSection = $("#filesSection");
 const settingsSection = $("#settingsView"); 
 const projectDetailsBlock = document.querySelector(".project-details");
+const aiSection = $("#aiSection");
 
 function showWorkspaceSection(sectionName) {
     if (tasksSection) tasksSection.classList.add("hidden");
     if (notesSection) notesSection.classList.add("hidden");
     if (filesSection) filesSection.classList.add("hidden");
     if (settingsSection) settingsSection.classList.add("hidden");
+    if (aiSection) aiSection.classList.add("hidden");
 
     if (sectionName === "tasks") {
         if (tasksSection) tasksSection.classList.remove("hidden");
         if (projectDetailsBlock) projectDetailsBlock.classList.remove("hidden");
-        renderTasks();
+        if (typeof renderTasks === "function") renderTasks();
     } else if (sectionName === "notes") {
         if (notesSection) notesSection.classList.remove("hidden");
         if (projectDetailsBlock) projectDetailsBlock.classList.add("hidden");
-        renderNotes();
+        if (typeof renderNotes === "function") renderNotes();
     } else if (sectionName === "files") {
         if (filesSection) filesSection.classList.remove("hidden");
         if (projectDetailsBlock) projectDetailsBlock.classList.add("hidden");
-        renderFiles();
+        if (typeof renderFiles === "function") renderFiles();
     } else if (sectionName === "settings") {
         if (settingsSection) settingsSection.classList.remove("hidden");
         if (projectDetailsBlock) projectDetailsBlock.classList.add("hidden");
-        renderSettings();
+        if (typeof renderSettings === "function") renderSettings();
+    } else if (sectionName === "ai") {
+        if (aiSection) aiSection.classList.remove("hidden");
+        if (projectDetailsBlock) projectDetailsBlock.classList.add("hidden");
     }
+   // Inside showWorkspaceSection(sectionName):
+    const isAiSection = sectionName === "ai";
+    document.body.classList.toggle("ai-fullscreen-active", isAiSection);
+    if (quickCaptureFab) {
+     quickCaptureFab.classList.toggle("hidden", isAiSection);
+     quickCaptureFab.style.display = isAiSection ? "none" : "";
+}
 
     if (projectSidebar) {
         projectSidebar.querySelectorAll(".nav-item").forEach(button => {
             button.classList.toggle("active", button.dataset.section === sectionName);
         });
-    }
-
-    // 🐺 Refresh dynamic footers (Dashboard & Tasks) whenever a sidebar section changes!
-    if (typeof initWolfFooters === 'function') {
-        initWolfFooters();
     }
 }
 
@@ -1267,7 +1266,7 @@ noteForm.addEventListener("submit", event => {
             note.content = content;
             note.category = category;
             note.tags = tags;
-            note.detectedUrls = detectedUrls; // Save scanned URLs to note object
+           
             note.updatedAt = Date.now();
             saveProjects();
         }
@@ -1287,7 +1286,6 @@ noteForm.addEventListener("submit", event => {
         content, 
         category, 
         tags, 
-        detectedUrls, // Store scanned URLs here for the AI assistant
         updatedAt: Date.now() 
     });
     
@@ -2140,6 +2138,25 @@ async function handleLogout() {
     }
 }
 
+async function fallbackLogout() {
+    try {
+        sessionStorage.setItem("wolf_logged_out", "true");
+        localStorage.removeItem("wolf_current_user");
+
+        if (typeof projects !== "undefined") projects = [];
+        if (typeof trashBin !== "undefined") trashBin = [];
+        if (typeof activeProjectId !== "undefined") activeProjectId = null;
+
+        if (typeof auth !== "undefined" && auth && typeof auth.signOut === "function") {
+            await auth.signOut();
+        }
+    } catch (err) {
+        console.warn("Fallback logout cleanup note:", err);
+    } finally {
+        window.location.reload();
+    }
+}
+
 // ========================================
 // 🐺 ROBUST GLOBAL LOGOUT DELEGATION
 // ========================================
@@ -2506,99 +2523,6 @@ function triggerMailtoFallback(destEmail, senderEmail, text) {
     feedbackForm.reset();
 }
 
-//========================================
-// POWER-USER KEYBOARD SHORTCUTS
-// ========================================
-
-document.addEventListener("keydown", (event) => {
-// Avoid triggering shortcuts if the user is currently typing inside an input, textarea, or select
-const activeTagName = document.activeElement?.tagName?.toLowerCase() || "";
-const isTyping = activeTagName === "input" || activeTagName === "textarea" || activeTagName === "select";
-
-// 1. ESCAPE KEY: Close any open modals or sidebars  
-if (event.key === "Escape") {  
-    // Close sidebar if open  
-    if (typeof closeSidebar === "function") {  
-        closeSidebar();  
-    }  
-      
-    // Close any active modals  
-    const modals = document.querySelectorAll(".modal");  
-    modals.forEach(modal => modal.classList.add("hidden"));  
-
-    // Blur search or active inputs if needed  
-    if (document.activeElement) {  
-        document.activeElement.blur();  
-    }  
-    return;  
-}  
-
-// Do not trigger single-letter shortcuts if user is typing  
-if (isTyping) return;  
-
-// 2. '/' or 'Ctrl + K': Focus the Global Search Bar  
-if (event.key === "/" || (event.ctrlKey && event.key.toLowerCase() === "k")) {  
-    event.preventDefault();  
-    const searchInput = $("#globalSearchInput");  
-    if (searchInput) {  
-        // If we are currently inside a project workspace, go back to dashboard first to search globally  
-        if (dashboardView && dashboardView.classList.contains("hidden")) {  
-            if (typeof showDashboard === "function") {  
-                showDashboard();  
-            }  
-        }  
-        searchInput.focus();  
-        searchInput.select();  
-        showToast("🔍 Global search focused");  
-    }  
-}  
-
-// 3. 'n' or 'N': Focus the New Project input field  
-if (typeof event.key === "string" && event.key.toLowerCase() === "n") {  
-    event.preventDefault();  
-    const projectNameInput = $("#projectName");  
-    if (projectNameInput) {  
-        // Ensure we are on the dashboard view  
-        if (dashboardView && dashboardView.classList.contains("hidden")) {  
-            if (typeof showDashboard === "function") {  
-                showDashboard();  
-            }  
-        }  
-        projectNameInput.focus();  
-        showToast("➕ New project input focused");  
-    }  
-}
-
-});
-// ========================================
-// SHORTCUTS MODAL CONTROLLER
-// ========================================
-
-const shortcutsModal = $("#shortcutsModal");
-const openShortcutsModalBtn = $("#openShortcutsModal");
-const closeShortcutsModalBtn = $("#closeShortcutsModal");
-const closeShortcutsBtn = $("#closeShortcutsBtn");
-
-if (openShortcutsModalBtn && shortcutsModal) {
-openShortcutsModalBtn.addEventListener("click", () => {
-shortcutsModal.classList.remove("hidden");
-});
-}
-
-const closeShortcuts = () => {
-if (shortcutsModal) shortcutsModal.classList.add("hidden");
-};
-
-if (closeShortcutsModalBtn) closeShortcutsModalBtn.addEventListener("click", closeShortcuts);
-if (closeShortcutsBtn) closeShortcutsBtn.addEventListener("click", closeShortcuts);
-
-if (shortcutsModal) {
-shortcutsModal.addEventListener("click", (e) => {
-if (e.target === shortcutsModal) closeShortcuts();
-});
-}
-
-
 // ========================================
 // REFINED WORKSPACE BACKUP & RESTORE SYSTEM
 // ========================================
@@ -2696,7 +2620,7 @@ const reader = new FileReader();
                 throw new Error("Invalid backup format.");  
             }  
 
-            if (showCustomConfirm("⚠️ Restoring a backup will overwrite your current workspace projects and tasks. Do you want to proceed?")) {  
+            if ( showCustomConfirm("⚠️ Restoring a backup will overwrite your current workspace projects and tasks. Do you want to proceed?")) {  
                 projects = parsedData.projects;  
                 saveProjects();  
                 renderDashboard();  
@@ -3099,7 +3023,7 @@ function renderTasks() {
         renderKanban();
         return;
     }
-
+updateProjectProgress();
     // Standard List View render
     workspaceTaskList.replaceChildren();
     const project = getActiveProject();
@@ -3272,44 +3196,6 @@ function renderKanban() {
 }
 
 // ========================================
-// WOLF TIMER AUDIO CHIME (Web Audio API)
-// ========================================
-
-function playTimerChime() {
-    try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        const ctx = new AudioContext();
-
-        function playTone(frequency, startTime, duration) {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-
-            osc.type = "sine";
-            osc.frequency.setValueAtTime(frequency, ctx.currentTime + startTime);
-
-            gain.gain.setValueAtTime(0, ctx.currentTime + startTime);
-            gain.gain.linearRampToValueAtTime(0.2, ctx.currentTime + startTime + 0.05);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startTime + duration);
-
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-
-            osc.start(ctx.currentTime + startTime);
-            osc.stop(ctx.currentTime + startTime + duration);
-        }
-
-        // Play pleasant two-tone cyber chime finish
-        playTone(587.33, 0.0, 0.15); // D5 note
-        playTone(880.00, 0.18, 0.35); // A5 note
-
-    } catch (e) {
-        console.warn("Audio Context blocked or unsupported by mobile browser policy:", e);
-    }
-}
-
-
-// ========================================
 // QUICK CAPTURE FLOATING SYSTEM
 // ========================================
 
@@ -3421,29 +3307,83 @@ if (quickCaptureForm) {
 }
 
 // ========================================
-// GLOBAL COMMAND PALETTE SYSTEM
+// GLOBAL COMMAND PALETTE, SHORTCUTS & MODAL
 // ========================================
 
 const commandPaletteModal = $("#commandPaletteModal");
 const cmdInput = $("#cmdInput");
 const cmdResultsList = $("#cmdResultsList");
 
+const shortcutsModal = $("#shortcutsModal");
+const openShortcutsModalBtn = $("#openShortcutsModal");
+const closeShortcutsModalBtn = $("#closeShortcutsModal");
+const closeShortcutsBtn = $("#closeShortcutsBtn");
+
+let selectedCmdIndex = 0;
+let currentFilteredCmds = [];
+
 const commandRegistry = [
-    { title: "🏠 Go to Dashboard", category: "Navigation", shortcut: "Esc", action: () => showDashboard() },
-    { title: "➕ Create New Project", category: "Actions", shortcut: "N", action: () => { showDashboard(); $("#projectName")?.focus(); } },
-    { title: "⚡ Quick Capture", category: "Actions", shortcut: "Shift+N", action: () => openQuickCapture() },
-    { title: "🎨 Theme: Wolf Cyber", category: "Theme", shortcut: "", action: () => { applyTheme("wolf-cyber"); if (themeSelect) themeSelect.value = "wolf-cyber"; } },
-    { title: "🐍 Theme: Emerald Hacker", category: "Theme", shortcut: "", action: () => { applyTheme("emerald-hacker"); if (themeSelect) themeSelect.value = "emerald-hacker"; } },
-    { title: "🩸 Theme: Crimson Alpha", category: "Theme", shortcut: "", action: () => { applyTheme("crimson-alpha"); if (themeSelect) themeSelect.value = "crimson-alpha"; } },
+    { title: "🏠 Go to Dashboard", category: "Navigation", shortcut: "Esc", action: () => { if (typeof showDashboard === "function") showDashboard(); } },
+    { title: "🔍 Global Search", category: "Navigation", shortcut: "/ or Ctrl+K", action: () => focusGlobalSearch() },
+    { title: "📋 Open Project Tasks", category: "Navigation", shortcut: "", action: () => { showOnlyMainView("projectWorkspace"); showWorkspaceSection("tasks"); } },
+    { title: "📝 Open Project Notes", category: "Navigation", shortcut: "", action: () => { showOnlyMainView("projectWorkspace"); showWorkspaceSection("notes"); } },
+    { title: "📁 Open Project Files", category: "Navigation", shortcut: "", action: () => { showOnlyMainView("projectWorkspace"); showWorkspaceSection("files"); } },
+    { title: "⚙️ Open Settings", category: "Navigation", shortcut: "", action: () => { showOnlyMainView("settingsView"); if (typeof renderSettings === "function") renderSettings(); } },
+
+    { title: "➕ Create New Project", category: "Actions", shortcut: "N", action: () => focusNewProjectInput() },
+    { title: "⚡ Quick Capture", category: "Actions", shortcut: "Shift+N", action: () => { if (typeof openQuickCapture === "function") openQuickCapture(); } },
+
+    { title: "▶ Start / Pause Focus Timer", category: "Timer", shortcut: "", action: () => (pomoTimerInterval ? pausePomoTimer() : startPomoTimer()) },
+    { title: "↺ Reset Focus Timer", category: "Timer", shortcut: "", action: () => resetPomoTimer() },
+    { title: "🛑 Stop Timer Alarm", category: "Timer", shortcut: "", action: () => { if (typeof stopAlarmLoop === "function") stopAlarmLoop(); } },
+
+    { title: "🎨 Theme: Wolf Cyber", category: "Theme", shortcut: "", action: () => { applyTheme("wolf-cyber"); if (typeof themeSelect !== "undefined" && themeSelect) themeSelect.value = "wolf-cyber"; } },
+    { title: "🐍 Theme: Emerald Hacker", category: "Theme", shortcut: "", action: () => { applyTheme("emerald-hacker"); if (typeof themeSelect !== "undefined" && themeSelect) themeSelect.value = "emerald-hacker"; } },
+    { title: "🩸 Theme: Crimson Alpha", category: "Theme", shortcut: "", action: () => { applyTheme("crimson-alpha"); if (typeof themeSelect !== "undefined" && themeSelect) themeSelect.value = "crimson-alpha"; } },
+
     { title: "📥 Export Backup JSON", category: "Data", shortcut: "", action: () => $("#exportBackupBtn")?.click() },
     { title: "🗑️ View Trash Bin", category: "Data", shortcut: "", action: () => $("#viewTrashBtn")?.click() },
-    { title: "⌨️ View Keyboard Shortcuts", category: "Help", shortcut: "?", action: () => $("#shortcutsModal")?.classList.remove("hidden") },
+    { title: "⌨️ View Keyboard Shortcuts", category: "Help", shortcut: "?", action: () => openShortcutsModal() },
     { title: "⚡ Open Command Palette", category: "Actions", shortcut: "Ctrl+Shift+P", action: () => openCommandPalette() }
 ];
 
+function focusGlobalSearch() {
+    const searchInput = $("#globalSearchInput");
+    if (!searchInput) return;
+
+    if (typeof dashboardView !== "undefined" && dashboardView && dashboardView.classList.contains("hidden")) {
+        if (typeof showDashboard === "function") showDashboard();
+    }
+    searchInput.focus();
+    searchInput.select();
+    if (typeof showToast === "function") showToast("🔍 Global search focused");
+}
+
+function focusNewProjectInput() {
+    const projectNameInput = $("#projectName");
+    if (!projectNameInput) return;
+
+    if (typeof dashboardView !== "undefined" && dashboardView && dashboardView.classList.contains("hidden")) {
+        if (typeof showDashboard === "function") showDashboard();
+    }
+    projectNameInput.focus();
+    if (typeof showToast === "function") showToast("➕ New project input focused");
+}
+
+function openShortcutsModal() {
+    if (shortcutsModal) shortcutsModal.classList.remove("hidden");
+}
+
+function closeShortcutsModal() {
+    if (shortcutsModal) shortcutsModal.classList.add("hidden");
+}
+
 function openCommandPalette() {
     if (!commandPaletteModal) return;
+    closeShortcutsModal();
     commandPaletteModal.classList.remove("hidden");
+    selectedCmdIndex = 0;
+
     if (cmdInput) {
         cmdInput.value = "";
         cmdInput.focus();
@@ -3453,6 +3393,28 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
     if (commandPaletteModal) commandPaletteModal.classList.add("hidden");
+    selectedCmdIndex = 0;
+    currentFilteredCmds = [];
+}
+
+function executeCommand(cmd) {
+    if (!cmd || typeof cmd.action !== "function") return;
+    closeCommandPalette();
+    cmd.action();
+}
+
+function updateActiveCommandSelection() {
+    if (!cmdResultsList) return;
+    const items = cmdResultsList.querySelectorAll(".cmd-item");
+    items.forEach((item, idx) => {
+        const isSelected = idx === selectedCmdIndex;
+        item.classList.toggle("active", isSelected);
+        item.style.background = isSelected ? "var(--surface)" : "transparent";
+        item.style.borderLeft = isSelected ? "3px solid var(--accent)" : "3px solid transparent";
+        if (isSelected) {
+            item.scrollIntoView({ block: "nearest" });
+        }
+    });
 }
 
 function renderCommandResults(filterText = "") {
@@ -3460,16 +3422,22 @@ function renderCommandResults(filterText = "") {
     cmdResultsList.replaceChildren();
 
     const query = filterText.toLowerCase().trim();
-    const filteredCmds = commandRegistry.filter(cmd => 
-        cmd.title.toLowerCase().includes(query) || cmd.category.toLowerCase().includes(query)
+    currentFilteredCmds = commandRegistry.filter(cmd =>
+        cmd.title.toLowerCase().includes(query) ||
+        cmd.category.toLowerCase().includes(query)
     );
 
-    if (filteredCmds.length === 0) {
+    if (currentFilteredCmds.length === 0) {
+        selectedCmdIndex = 0;
         cmdResultsList.appendChild(createElement("div", "empty-state", "No matching commands found."));
         return;
     }
 
-    filteredCmds.forEach(cmd => {
+    if (selectedCmdIndex >= currentFilteredCmds.length) {
+        selectedCmdIndex = 0;
+    }
+
+    currentFilteredCmds.forEach((cmd, index) => {
         const item = createElement("div", "cmd-item");
         const titleSpan = createElement("span", "", cmd.title);
         item.appendChild(titleSpan);
@@ -3479,44 +3447,125 @@ function renderCommandResults(filterText = "") {
             item.appendChild(badge);
         }
 
+        item.addEventListener("mouseenter", () => {
+            selectedCmdIndex = index;
+            updateActiveCommandSelection();
+        });
+
         item.addEventListener("click", () => {
-            closeCommandPalette();
-            cmd.action();
+            executeCommand(cmd);
         });
 
         cmdResultsList.appendChild(item);
     });
+
+    updateActiveCommandSelection();
 }
 
 if (cmdInput) {
-    cmdInput.addEventListener("input", (e) => renderCommandResults(e.target.value));
+    cmdInput.addEventListener("input", (e) => {
+        selectedCmdIndex = 0;
+        renderCommandResults(e.target.value);
+    });
+
+    cmdInput.addEventListener("keydown", (e) => {
+        if (!currentFilteredCmds.length) return;
+
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            selectedCmdIndex = (selectedCmdIndex + 1) % currentFilteredCmds.length;
+            updateActiveCommandSelection();
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            selectedCmdIndex = (selectedCmdIndex - 1 + currentFilteredCmds.length) % currentFilteredCmds.length;
+            updateActiveCommandSelection();
+        } else if (e.key === "Enter") {
+            e.preventDefault();
+            executeCommand(currentFilteredCmds[selectedCmdIndex]);
+        }
+    });
 }
 
-// Global Keyboard Trigger for Command Palette (Ctrl+Shift+P or Cmd+Shift+P) & Shift+N Quick Capture
-document.addEventListener("keydown", (e) => {
-    // 1. Command Palette Trigger: Ctrl+Shift+P or Cmd+Shift+P
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        openCommandPalette();
+// Unified Global Keyboard Shortcut Listener
+document.addEventListener("keydown", (event) => {
+    const isPaletteOpen = commandPaletteModal && !commandPaletteModal.classList.contains("hidden");
+
+    // 1. Escape closes sidebar, modals, or command palette and blurs active input
+    if (event.key === "Escape") {
+        if (typeof closeSidebar === "function") {
+            closeSidebar();
+        }
+
+        if (isPaletteOpen) {
+            closeCommandPalette();
+        }
+
+        document.querySelectorAll(".modal").forEach(modal => modal.classList.add("hidden"));
+
+        if (document.activeElement && typeof document.activeElement.blur === "function") {
+            document.activeElement.blur();
+        }
         return;
     }
 
-    // 2. Quick Capture Trigger: Shift+N (when not inside typing inputs)
-    const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : "";
-    const isTyping = activeTag === "input" || activeTag === "textarea" || activeTag === "select";
-
-    if (!isTyping && e.shiftKey && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        openQuickCapture();
+    // 2. Command Palette: Ctrl+Shift+P or Cmd+Shift+P
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (isPaletteOpen) closeCommandPalette();
+        else openCommandPalette();
         return;
+    }
+
+    // Skip shortcut triggers while typing inside inputs, textareas, selects, or while palette is open
+    const activeTagName = document.activeElement?.tagName?.toLowerCase() || "";
+    const isTyping = activeTagName === "input" || activeTagName === "textarea" || activeTagName === "select";
+    if (isTyping || isPaletteOpen) return;
+
+    // 3. '/' or 'Ctrl + K': Focus Global Search Bar
+    if (event.key === "/" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k")) {
+        event.preventDefault();
+        focusGlobalSearch();
+        return;
+    }
+
+    // 4. 'Shift + N': Quick Capture
+    if (event.shiftKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        if (typeof openQuickCapture === "function") openQuickCapture();
+        return;
+    }
+
+    // 5. 'n' or 'N' (without Shift/Ctrl/Meta): Focus New Project input
+    if (!event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        focusNewProjectInput();
+        return;
+    }
+
+    // 6. '?': Open Keyboard Shortcuts Modal
+    if (event.key === "?") {
+        event.preventDefault();
+        openShortcutsModal();
     }
 });
+
+// Shortcuts Modal Event Listeners
+if (openShortcutsModalBtn) openShortcutsModalBtn.addEventListener("click", openShortcutsModal);
+if (closeShortcutsModalBtn) closeShortcutsModalBtn.addEventListener("click", closeShortcutsModal);
+if (closeShortcutsBtn) closeShortcutsBtn.addEventListener("click", closeShortcutsModal);
+
+if (shortcutsModal) {
+    shortcutsModal.addEventListener("click", (e) => {
+        if (e.target === shortcutsModal) closeShortcutsModal();
+    });
+}
 
 if (commandPaletteModal) {
     commandPaletteModal.addEventListener("click", (e) => {
         if (e.target === commandPaletteModal) closeCommandPalette();
     });
 }
+
 // ========================================
 // FIXED MODAL & VIEW UTILITIES
 // ========================================
@@ -3775,6 +3824,7 @@ function applySavedAppearanceSettings() {
     const glowToggle = document.getElementById("glowFxToggle");
     if (glowToggle) glowToggle.checked = hasGlow;
     document.body.classList.toggle("disable-glow", !hasGlow);
+  
 }
 
 // Event Listeners for Appearance Controls
@@ -4081,6 +4131,165 @@ if (pomoResetBtn) pomoResetBtn.addEventListener("click", resetPomoTimer);
 if (pomoFocusModeBtn) pomoFocusModeBtn.addEventListener("click", () => setPomoMode("focus"));
 if (pomoBreakModeBtn) pomoBreakModeBtn.addEventListener("click", () => setPomoMode("break"));
 
+//CONNECTOR FOR WOLF WORKSPACE AND WOLF AI//
+
+window.addEventListener("wolf-workspace:tasks-updated", (event) => {
+  const detail = event.detail || {};
+  const currentUserNow = getActiveWorkspaceUser();
+  if (detail.userId && detail.userId !== currentUserNow) return;
+
+  if (typeof loadProjectsFromLocal === "function") {
+    projects = loadProjectsFromLocal();
+  }
+  const resolvedProjId = detail.projectId || getCurrentActiveProjectId();
+  if (resolvedProjId && !activeProjectId) {
+    activeProjectId = resolvedProjId;
+  }
+
+  if (activeProjectId && typeof renderTasks === "function") {
+    renderTasks();
+  }
+  if (typeof updateProjectProgress === "function") {
+    updateProjectProgress();
+  }
+  if (typeof renderDashboard === "function") {
+    renderDashboard();
+  }
+});
+
+window.addEventListener("wolf-workspace:notes-updated", (event) => {
+  const detail = event.detail || {};
+  const currentUserNow = getActiveWorkspaceUser();
+  if (detail.userId && detail.userId !== currentUserNow) return;
+
+  if (typeof loadProjectsFromLocal === "function") {
+    projects = loadProjectsFromLocal();
+  }
+  const resolvedProjId = detail.projectId || getCurrentActiveProjectId();
+  if (resolvedProjId && !activeProjectId) {
+    activeProjectId = resolvedProjId;
+  }
+
+  if (activeProjectId && typeof renderNotes === "function") {
+    renderNotes();
+  }
+  if (typeof renderDashboard === "function") {
+    renderDashboard();
+  }
+});
+
+const openWolfAiBtn = document.getElementById("open-wolf-ai-btn");
+const closeWolfAiBtn = document.getElementById("close-wolf-ai-btn");
+const wolfAiPanel = document.getElementById("wolf-ai-panel");
+
+if (openWolfAiBtn && wolfAiPanel) {
+  openWolfAiBtn.addEventListener("click", () => {
+    wolfAiPanel.hidden = false;
+  });
+}
+
+if (closeWolfAiBtn) {
+  closeWolfAiBtn.addEventListener("click", () => {
+    if (aiSection) aiSection.classList.add("hidden");
+    if (typeof showWorkspaceSection === "function") {
+      showWorkspaceSection("tasks");
+    }
+  });
+}
+
+registerWorkspaceActionHandler((actionName, params = {}) => {
+  const currentProjId =
+    typeof getCurrentActiveProjectId === "function"
+      ? getCurrentActiveProjectId()
+      : activeProjectId;
+
+  const targetProject =
+    (currentProjId && Array.isArray(projects) && projects.find((p) => p.id === currentProjId)) ||
+    (Array.isArray(projects) && projects.length > 0 ? projects[0] : null);
+
+  if (!targetProject) {
+    if (typeof showToast === "function") {
+      showToast("⚠️ Create a project first so Wolf AI can save items.", false);
+    }
+    return false;
+  }
+
+  const activeUserNow = getActiveWorkspaceUser();
+
+  if (actionName === "create_task") {
+    const text = String(params.title || params.text || "").trim();
+    if (!text) return false;
+    if (!Array.isArray(targetProject.tasks)) targetProject.tasks = [];
+
+    targetProject.tasks.push({
+      id: typeof createId === "function" ? createId() : `task_${Date.now()}`,
+      text,
+      completed: false,
+      status: "todo",
+      priority: ["high", "medium", "low"].includes(params.priority) ? params.priority : "medium",
+      dueDate: params.due
+        ? String(params.due).trim()
+        : (params.dueDate ? String(params.dueDate).trim() : ""),
+    });
+
+    if (typeof saveProjects === "function") saveProjects();
+    if (activeProjectId === targetProject.id) {
+      if (typeof renderTasks === "function") renderTasks();
+      if (typeof updateProjectProgress === "function") updateProjectProgress();
+    }
+    if (typeof renderDashboard === "function") renderDashboard();
+    if (typeof showToast === "function") showToast(`✅ AI added task: "${text}"`);
+
+    window.dispatchEvent(
+      new CustomEvent("wolf-workspace:tasks-updated", {
+        detail: {
+          userId: activeUserNow,
+          projectId: targetProject.id,
+          tasks: targetProject.tasks,
+        },
+      })
+    );
+    return true;
+  }
+
+  if (actionName === "create_note") {
+    const title = String(params.title || "AI Note").trim();
+    const content = String(params.body || params.content || "").trim();
+    if (!title && !content) return false;
+    if (!Array.isArray(targetProject.notes)) targetProject.notes = [];
+
+    targetProject.notes.unshift({
+      id: typeof createId === "function" ? createId() : `note_${Date.now()}`,
+      title,
+      content,
+      category: params.category ? String(params.category) : "General",
+      tags: Array.isArray(params.tags) ? params.tags : ["wolf-ai"],
+      updatedAt: Date.now(),
+    });
+
+    if (typeof saveProjects === "function") saveProjects();
+    if (activeProjectId === targetProject.id && typeof renderNotes === "function") {
+      renderNotes();
+    }
+    if (typeof renderDashboard === "function") renderDashboard();
+    if (typeof showToast === "function") showToast(`📝 AI saved note: "${title}"`);
+
+    window.dispatchEvent(
+      new CustomEvent("wolf-workspace:notes-updated", {
+        detail: {
+          userId: activeUserNow,
+          projectId: targetProject.id,
+          notes: targetProject.notes,
+        },
+      })
+    );
+    return true;
+  }
+
+  return false;
+});
+
+
 // ========================================
 // 🐺 SYNCHRONIZED BOOT & AUTH HANDOFF
 // ========================================
@@ -4186,5 +4395,3 @@ window.addEventListener('offline', () => {
     console.log("⚡ Connection lost. Running in local offline mode.");
     showToast ? showToast("Offline mode - using local storage", "info") : console.log("Offline mode");
 });
-
-
