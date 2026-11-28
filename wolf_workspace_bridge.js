@@ -1,3 +1,9 @@
+const WOLF_API_BASE_URL =
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "localhost"
+    ? "http://127.0.0.1:8000"
+    : "https://wolf-workspace-production.up.railway.app";
+
 const WORKSPACE_USER_KEY = "wolf_workspace_active_user";
 const WORKSPACE_TASKS_KEY = "wolf_workspace_tasks";
 const WORKSPACE_NOTES_KEY = "wolf_workspace_notes";
