@@ -151,6 +151,7 @@
       <button class="error-dismiss" id="error-dismiss" type="button" aria-label="Dismiss error">✕</button>
     </div>
 
+<!--WOLF FILES SECTION -->
 <section id="wolf-files-panel" class="nb-panel hidden" aria-label="Wolf Uploaded Files">
   <div class="nb-panel-topbar">
     <button type="button" id="files-back-to-chat-btn" class="nb-back-btn">
@@ -162,6 +163,24 @@
     </div>
     <span id="ai-files-total-label" class="ai-files-meta">0 items</span>
   </div>
+<div class="ai-files-toolbar">
+  <input
+    id="library-search-input"
+    type="search"
+    class="ai-files-search-input"
+    placeholder="Search files or chats..."
+    aria-label="Search Library files"
+  />
+  <select
+    id="library-type-filter"
+    class="ai-files-type-filter"
+    aria-label="Filter Library by file type"
+  >
+    <option value="all">All</option>
+    <option value="image">Images</option>
+    <option value="doc">Docs / Files</option>
+  </select>
+</div>
 
   <div class="nb-section-box">
     <div id="ai-uploaded-files-list" class="ai-files-list"></div>

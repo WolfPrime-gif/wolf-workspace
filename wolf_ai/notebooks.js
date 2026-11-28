@@ -51,6 +51,9 @@ const saveEditBtn = document.getElementById("save-edit-btn");
 const expandedItemIds = new Set();
 let pendingDeleteAction = null;
 let pendingEditTarget = null;
+let latestNotebooks = [];
+let nbSearchQuery = "";
+let nbSelectedCollection = "all";
 
 function readJson(key, fallback) {
   try {
@@ -197,10 +200,36 @@ window.addEventListener("storage", (event) => {
 
 function renderNotebooksView(notebooks) {
   const merged = mergeNotebookEntries(notebooks);
+  latestNotebooks = merged;
   const names = merged.map((nb) => nb.name);
   renderNotebookSelect(names);
-  renderCollections(merged);
+  syncNotebookFilterDropdown(names);
+  renderCollections(getFilteredNotebooks(latestNotebooks));
 }
+
+function bindNotebookSearchControls() {
+  const searchEl = document.getElementById("nb-search-input");
+  const filterSelect = document.getElementById("nb-filter-select");
+
+  if (searchEl && !searchEl.dataset.bound) {
+    searchEl.dataset.bound = "1";
+    searchEl.addEventListener("input", () => {
+      nbSearchQuery = searchEl.value || "";
+      renderCollections(getFilteredNotebooks(latestNotebooks));
+    });
+  }
+
+  if (filterSelect && !filterSelect.dataset.bound) {
+    filterSelect.dataset.bound = "1";
+    filterSelect.addEventListener("change", () => {
+      nbSelectedCollection = filterSelect.value || "all";
+      renderCollections(getFilteredNotebooks(latestNotebooks));
+    });
+  }
+}
+
+bindNotebookSearchControls();
+
 
 function openDeleteModal({ label, onConfirm }) {
   pendingDeleteAction = onConfirm;
@@ -834,6 +863,262 @@ if (addNoteForm) {
     if (nbContentInput) nbContentInput.value = "";
     renderNotebooksView(nextNotebooks);
   });
+}
+
+//CHANGE THEME WITH WORKSPACE//
+const NB_WORKSPACE_VARS = [
+  "--bg",
+  "--surface",
+  "--surface-light",
+  "--border",
+  "--text",
+  "--muted",
+  "--accent",
+  "--accent-hover",
+  "--danger",
+  "--success",
+];
+
+function getTopWorkspaceWindow() {
+  try {
+    if (window.top && window.top.document) {
+      return window.top;
+    }
+  } catch {
+    // Cross-origin fallback below
+  }
+
+  let current = window;
+  try {
+    while (current.parent && current.parent !== current) {
+      current = current.parent;
+    }
+  } catch {
+    // Stop at highest accessible ancestor
+  }
+  return current !== window ? current : null;
+}
+
+function copyThemeFromWindow(sourceWin) {
+  if (!sourceWin || !sourceWin.document) return false;
+  const srcHtml = sourceWin.document.documentElement;
+  const srcBody = sourceWin.document.body;
+  if (!srcHtml && !srcBody) return false;
+
+  let appliedAny = false;
+
+  if (srcHtml) {
+    for (const attr of Array.from(srcHtml.attributes)) {
+      if (attr.name.startsWith("data-")) {
+        document.documentElement.setAttribute(attr.name, attr.value);
+        appliedAny = true;
+      }
+    }
+  }
+
+  if (srcBody) {
+    for (const attr of Array.from(srcBody.attributes)) {
+      if (attr.name.startsWith("data-")) {
+        document.body.setAttribute(attr.name, attr.value);
+        appliedAny = true;
+      }
+    }
+
+    const themeClasses = Array.from(srcBody.classList).filter((cls) =>
+      /theme|compact|glow|dark|light|blue|emerald|purple|amber|rose/i.test(cls)
+    );
+    for (const cls of Array.from(document.body.classList)) {
+      if (/theme|compact|glow|dark|light|blue|emerald|purple|amber|rose/i.test(cls)) {
+        document.body.classList.remove(cls);
+      }
+    }
+    if (themeClasses.length > 0) {
+      document.body.classList.add(...themeClasses);
+      appliedAny = true;
+    }
+  }
+
+  const htmlStyle = srcHtml ? sourceWin.getComputedStyle(srcHtml) : null;
+  const bodyStyle = srcBody ? sourceWin.getComputedStyle(srcBody) : null;
+
+  for (const varName of NB_WORKSPACE_VARS) {
+    const val =
+      (bodyStyle ? bodyStyle.getPropertyValue(varName).trim() : "") ||
+      (htmlStyle ? htmlStyle.getPropertyValue(varName).trim() : "");
+    if (val) {
+      document.documentElement.style.setProperty(varName, val);
+      if (document.body) {
+        document.body.style.setProperty(varName, val);
+      }
+      appliedAny = true;
+    }
+  }
+
+  return appliedAny;
+}
+
+function applyNotebooksThemeFromWorkspace() {
+  try {
+    const topWin = getTopWorkspaceWindow();
+    if (topWin && copyThemeFromWindow(topWin)) {
+      return;
+    }
+
+    // Fallback to direct parent (AI frame) if top isn't accessible
+    if (window.parent && window.parent !== window && copyThemeFromWindow(window.parent)) {
+      return;
+    }
+
+    // Fallback to localStorage theme keys
+    const savedTheme =
+      localStorage.getItem("wolf_theme") ||
+      localStorage.getItem("wolf_workspace_theme") ||
+      "";
+    if (savedTheme) {
+      document.documentElement.setAttribute("data-theme", savedTheme);
+      if (document.body) {
+        document.body.setAttribute("data-theme", savedTheme);
+      }
+    }
+  } catch (err) {
+    console.warn("[Notebooks] Theme sync skipped:", err);
+  }
+}
+
+applyNotebooksThemeFromWorkspace();
+window.addEventListener("storage", applyNotebooksThemeFromWorkspace);
+window.addEventListener("focus", applyNotebooksThemeFromWorkspace);
+
+//NOTEBOOK SEARCH AND FILTER//
+function populateNotebookFilterOptions(notebooks = []) {
+  const selectEl = document.getElementById("notebook-filter-select");
+  if (!selectEl) return;
+
+  const previousValue = selectedNotebookFilter;
+  selectEl.innerHTML = `<option value="all">All Notebooks</option>`;
+
+  for (const nb of Array.isArray(notebooks) ? notebooks : []) {
+    if (!nb || !nb.name) continue;
+    const opt = document.createElement("option");
+    opt.value = nb.name;
+    opt.textContent = nb.name;
+    selectEl.appendChild(opt);
+  }
+
+  const hasPrev = Array.from(selectEl.options).some((o) => o.value === previousValue);
+  selectEl.value = hasPrev ? previousValue : "all";
+  selectedNotebookFilter = selectEl.value;
+}
+
+function filterNotebooksData(notebooks = []) {
+  const q = notebookSearchQuery.trim().toLowerCase();
+  const nbFilter = selectedNotebookFilter || "all";
+
+  return (Array.isArray(notebooks) ? notebooks : [])
+    .filter((nb) => {
+      if (!nb) return false;
+      if (nbFilter !== "all" && nb.name !== nbFilter) return false;
+      return true;
+    })
+    .map((nb) => {
+      const nbName = String(nb.name || "").toLowerCase();
+      const items = Array.isArray(nb.items) ? nb.items : [];
+
+      if (!q) {
+        return { ...nb, items };
+      }
+
+      // If the notebook's own name matches the query, keep its items;
+      // otherwise keep items whose title or content matches.
+      if (nbName.includes(q)) {
+        return { ...nb, items };
+      }
+
+      const matchingItems = items.filter((it) => {
+        const title = String((it && it.title) || "").toLowerCase();
+        const content = String((it && it.content) || "").toLowerCase();
+        return title.includes(q) || content.includes(q);
+      });
+
+      return { ...nb, items: matchingItems };
+    })
+    .filter((nb) => {
+      if (!q) return true;
+      const nbName = String(nb.name || "").toLowerCase();
+      return nbName.includes(q) || (Array.isArray(nb.items) && nb.items.length > 0);
+    });
+}
+
+function bindNotebookSearchAndFilter(onFilterChange) {
+  const searchEl = document.getElementById("notebook-search-input");
+  const selectEl = document.getElementById("notebook-filter-select");
+
+  if (searchEl && !searchEl.dataset.bound) {
+    searchEl.dataset.bound = "1";
+    searchEl.addEventListener("input", () => {
+      notebookSearchQuery = searchEl.value || "";
+      if (typeof onFilterChange === "function") onFilterChange();
+    });
+  }
+
+  if (selectEl && !selectEl.dataset.bound) {
+    selectEl.dataset.bound = "1";
+    selectEl.addEventListener("change", () => {
+      selectedNotebookFilter = selectEl.value || "all";
+      if (typeof onFilterChange === "function") onFilterChange();
+    });
+  }
+}
+
+function syncNotebookFilterDropdown(names) {
+  const filterSelect = document.getElementById("nb-filter-select");
+  if (!filterSelect) return;
+
+  const prev = nbSelectedCollection;
+  filterSelect.innerHTML = `<option value="all">All Notebooks</option>`;
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    filterSelect.appendChild(opt);
+  }
+  filterSelect.value = names.includes(prev) ? prev : "all";
+  nbSelectedCollection = filterSelect.value;
+}
+
+function getFilteredNotebooks(notebooks) {
+  const q = nbSearchQuery.trim().toLowerCase();
+  const colFilter = nbSelectedCollection || "all";
+
+  return (Array.isArray(notebooks) ? notebooks : [])
+    .filter((nb) => nb && (colFilter === "all" || nb.name === colFilter))
+    .map((nb) => {
+      const items = Array.isArray(nb.items) ? nb.items : [];
+      const docs = Array.isArray(nb.docs) ? nb.docs : [];
+      if (!q) return { ...nb, items, docs };
+
+      const nbMatches = String(nb.name || "").toLowerCase().includes(q);
+      if (nbMatches) return { ...nb, items, docs };
+
+      const filteredItems = items.filter((it) => {
+        const title = String((it && it.title) || "").toLowerCase();
+        const content = String((it && it.content) || "").toLowerCase();
+        return title.includes(q) || content.includes(q);
+      });
+
+      const filteredDocs = docs.filter((doc) => {
+        const name = String((doc && doc.name) || "").toLowerCase();
+        const preview = String((doc && doc.textPreview) || "").toLowerCase();
+        return name.includes(q) || preview.includes(q);
+      });
+
+      return { ...nb, items: filteredItems, docs: filteredDocs };
+    })
+    .filter((nb) => {
+      if (!q) return true;
+      const nbMatches = String(nb.name || "").toLowerCase().includes(q);
+      return nbMatches || nb.items.length > 0 || nb.docs.length > 0;
+    });
 }
 
 loadNotebooksData();

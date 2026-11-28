@@ -48,6 +48,65 @@ const aiClient = new UniversalAIClient({
   },
 });
 
+//LIBRARY API ROUTE CONNECTOR
+const LIBRARY_API_BASE =
+  (typeof aiClient !== "undefined" && aiClient.baseUrl
+    ? aiClient.baseUrl.replace(/\/+$/, "")
+    : "http://127.0.0.1:8000") + "/ai/library";
+
+//EXTERNAL URLS CONTROLLER//
+const WOLF_URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"')\]\]]+)/gi;
+
+function healWrappedUrls(text) {
+  return String(text || "").replace(
+    /(https?:\/\/[^\s<>"')\]\]]+)\s*\n\s*([^\s<>"')\]\]]+)/gi,
+    (_match, startPart, endPart) => {
+      const trimmedEnd = endPart.trim();
+      if (/^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/.test(trimmedEnd)) {
+        return `${startPart}${trimmedEnd}`;
+      }
+      return `${startPart}\n${endPart}`;
+    }
+  );
+}
+
+function populateTextWithLinks(containerEl, rawText) {
+  const healed = healWrappedUrls(rawText);
+  const parts = healed.split(WOLF_URL_SPLIT_REGEX);
+
+  for (const part of parts) {
+    if (!part) continue;
+
+    if (/^https?:\/\//i.test(part)) {
+      const cleanUrl = part.replace(/[.,;:!?]+$/, "");
+      const trailing = part.slice(cleanUrl.length);
+
+      const link = document.createElement("a");
+      link.href = cleanUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "wolf-url-link";
+      link.textContent = cleanUrl;
+
+      link.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        try {
+          window.open(cleanUrl, "_blank", "noopener,noreferrer");
+        } catch {
+          // Allow default anchor navigation fallback
+        }
+      });
+
+      containerEl.appendChild(link);
+      if (trailing) {
+        containerEl.appendChild(document.createTextNode(trailing));
+      }
+    } else {
+      containerEl.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
 const messagesEl = document.getElementById("messages");
 const formEl = document.getElementById("chat-form");
 const inputEl = document.getElementById("prompt-input");
@@ -150,6 +209,7 @@ window.addEventListener("storage", (event) => {
     latestSessions = [];
     applySessionFilter();
     renderUploadedFilesList();
+    syncLibraryWithBackend();
   }
 });
 
@@ -374,20 +434,28 @@ function writeChatMetaMap(map) {
   }
 }
 
+function isAutoDocSession(sessionObj, customTitle = "") {
+  if (customTitle && customTitle.trim()) return false;
+  const rawTitle = String((sessionObj && sessionObj.title) || "").trim();
+  return /^docs\s*:/i.test(rawTitle);
+}
+
 function enrichSessionsWithMeta(sessions) {
   const metaMap = readChatMetaMap();
-  const merged = (Array.isArray(sessions) ? sessions : []).map((s) => {
-    const m = metaMap[s.session_id] || {};
-    return {
-      ...s,
-      title: m.customTitle || s.title || s.session_id,
-      pinned: Boolean(m.pinned),
-      notebook: m.notebook || "",
-    };
-  });
-const visibleSessions = (Array.isArray(sessions) ? sessions : []).filter(
-  (s) => !String(s.title || "").startsWith("Docs:")
-);
+  const merged = (Array.isArray(sessions) ? sessions : [])
+    .filter((s) => {
+      const m = metaMap[s.session_id] || {};
+      return !isAutoDocSession(s, m.customTitle);
+    })
+    .map((s) => {
+      const m = metaMap[s.session_id] || {};
+      return {
+        ...s,
+        title: m.customTitle || s.title || s.session_id,
+        pinned: Boolean(m.pinned),
+        notebook: m.notebook || "",
+      };
+    });
 
   merged.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -426,7 +494,12 @@ function appendMessage(role, text, actions = []) {
 
   const bubble = document.createElement("div");
   bubble.className = `msg ${role}`;
-  bubble.textContent = text;
+
+  if (role === "ai") {
+    populateTextWithLinks(bubble, text);
+  } else {
+    bubble.textContent = text;
+  }
 
   if (role === "ai" && Array.isArray(actions) && actions.length > 0) {
     const row = document.createElement("div");
@@ -507,6 +580,7 @@ function renderSessionMessages(messages) {
     appendMessage(m.role === "assistant" ? "ai" : "user", m.content);
   }
   syncConversationState();
+
 }
 
 function renderSessionsList(sessions, fallbackNotice = "") {
@@ -978,40 +1052,83 @@ async function recordChatUploadToFilesSection(file, sourceMeta = {}) {
   };
 
   const current = readUploadedFilesVault();
-  current.unshift(entry);
-  writeUploadedFilesVault(current);
+  const next = [entry, ...current.filter((x) => x && x.id !== entry.id)];
+  writeUploadedFilesVault(next);
   renderUploadedFilesList();
+
+  const backendPayload = sanitizeLibraryEntry(entry);
+  if (backendPayload) {
+    await persistLibraryItemToBackend(backendPayload);
+  }
   return entry;
 }
 
-function deleteUploadedFileEntry(fileId) {
+async function deleteUploadedFileEntry(fileId) {
+  if (!fileId) return;
   const next = readUploadedFilesVault().filter((item) => item.id !== fileId);
   writeUploadedFilesVault(next);
   renderUploadedFilesList();
+  await deleteLibraryItemFromBackend(fileId);
+}
+
+let librarySearchQuery = "";
+let libraryTypeFilter = "all";
+
+function matchesLibraryFilter(item) {
+  if (!item || typeof item !== "object") return false;
+
+  if (libraryTypeFilter === "image" && !item.isImage) {
+    return false;
+  }
+  if (libraryTypeFilter === "doc" && item.isImage) {
+    return false;
+  }
+
+  const q = librarySearchQuery.trim().toLowerCase();
+  if (!q) return true;
+
+  const haystack = [
+    item.name,
+    item.type,
+    item.sessionTitle,
+    item.sessionId,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  return haystack.includes(q);
 }
 
 function renderUploadedFilesList() {
   const listEl = document.getElementById("ai-uploaded-files-list");
   const countBadgeEl = document.getElementById("sidebar-files-count");
   const totalLabelEl = document.getElementById("ai-files-total-label");
-  const items = readUploadedFilesVault();
+  const allItems = readUploadedFilesVault();
+  const visibleItems = allItems.filter(matchesLibraryFilter);
 
-  if (countBadgeEl) countBadgeEl.textContent = String(items.length);
+  if (countBadgeEl) countBadgeEl.textContent = String(allItems.length);
   if (totalLabelEl) {
-    totalLabelEl.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
+    totalLabelEl.textContent =
+      visibleItems.length === allItems.length
+        ? `${allItems.length} ${allItems.length === 1 ? "item" : "items"}`
+        : `${visibleItems.length} of ${allItems.length} shown`;
   }
   if (!listEl) return;
 
   listEl.innerHTML = "";
-  if (items.length === 0) {
+  if (visibleItems.length === 0) {
     const empty = document.createElement("div");
     empty.className = "ai-files-empty";
-    empty.textContent = "No files summarized or acted on yet.";
+    empty.textContent =
+      allItems.length === 0
+        ? "No files summarized or acted on yet."
+        : "No Library files match your current search or filter.";
     listEl.appendChild(empty);
     return;
   }
 
-  for (const item of items) {
+  for (const item of visibleItems) {
     const row = document.createElement("div");
     row.className = "ai-file-card";
     row.title = item.sessionId
@@ -1085,14 +1202,34 @@ function renderUploadedFilesList() {
             })
           : window.confirm(`Remove "${item.name}" from your Library?`);
 
-      if (confirmed) {
-        deleteUploadedFileEntry(item.id);
-      }
+      if (!confirmed) return;
+      await deleteUploadedFileEntry(item.id);
     });
 
     row.appendChild(info);
     row.appendChild(delBtn);
     listEl.appendChild(row);
+  }
+}
+
+function bindLibrarySearchAndFilter() {
+  const searchEl = document.getElementById("library-search-input");
+  const filterEl = document.getElementById("library-type-filter");
+
+  if (searchEl && !searchEl.dataset.bound) {
+    searchEl.dataset.bound = "1";
+    searchEl.addEventListener("input", () => {
+      librarySearchQuery = searchEl.value || "";
+      renderUploadedFilesList();
+    });
+  }
+
+  if (filterEl && !filterEl.dataset.bound) {
+    filterEl.dataset.bound = "1";
+    filterEl.addEventListener("change", () => {
+      libraryTypeFilter = filterEl.value || "all";
+      renderUploadedFilesList();
+    });
   }
 }
 
@@ -1146,6 +1283,7 @@ function openFilesPanel() {
 
   updateFilesSessionLabel();
   renderUploadedFilesList();
+  bindLibrarySearchAndFilter();
 
   const chatMainEl = document.querySelector(".chat-main, #chat-main");
   const nbPanelEl = document.getElementById("wolf-notebooks-panel");
@@ -1325,8 +1463,6 @@ formEl.addEventListener("submit", async (e) => {
     updateMetaLabel();
     syncConversationState();
     
-await archivePendingFilesToLibrary();
-
 try {
   await archivePendingFilesToLibrary();
 } catch (archiveErr) {
@@ -1475,7 +1611,60 @@ function syncWorkspaceVarsToAI() {
   } catch (err) {
     console.warn("[WolfUI] Could not sync CSS variables:", err);
   }
+syncNotebooksThemeFromWorkspace();
 }
+const NOTEBOOK_FALLBACK_VARS = {
+  "--nb-bg": "--bg",
+  "--nb-panel": "--surface",
+  "--nb-panel-2": "--surface-light",
+  "--nb-border": "--border",
+  "--nb-text": "--text",
+  "--nb-muted": "--muted",
+  "--nb-accent": "--accent",
+  "--nb-accent-hover": "--accent-hover",
+  "--nb-danger": "--danger",
+  "--nb-success": "--success",
+};
+
+function syncNotebooksThemeFromWorkspace() {
+  try {
+    const nbPanel =
+      document.getElementById("wolf-notebooks-panel") ||
+      document.querySelector(".wolf-notebooks-panel");
+    if (!nbPanel) return;
+
+    const rootStyles = getComputedStyle(document.documentElement);
+    const bodyStyles = document.body ? getComputedStyle(document.body) : null;
+
+    // Mirror theme attributes/classes onto the notebooks panel for scoped selectors
+    const activeTheme =
+      document.documentElement.getAttribute("data-theme") ||
+      document.body.getAttribute("data-theme") ||
+      "";
+    if (activeTheme) {
+      nbPanel.setAttribute("data-theme", activeTheme);
+    } else {
+      nbPanel.removeAttribute("data-theme");
+    }
+
+    for (const [nbVar, wsVar] of Object.entries(NOTEBOOK_FALLBACK_VARS)) {
+      const explicitNbVal =
+        (bodyStyles ? bodyStyles.getPropertyValue(nbVar).trim() : "") ||
+        rootStyles.getPropertyValue(nbVar).trim();
+      const wsVal =
+        (bodyStyles ? bodyStyles.getPropertyValue(wsVar).trim() : "") ||
+        rootStyles.getPropertyValue(wsVar).trim();
+
+      const resolved = explicitNbVal || wsVal;
+      if (resolved) {
+        nbPanel.style.setProperty(nbVar, resolved);
+      }
+    }
+  } catch (err) {
+    console.warn("[WolfUI] Notebooks theme sync skipped:", err);
+  }
+}
+
 console.log({
   htmlClass: document.documentElement.className,
   bodyClass: document.body.className,
@@ -1665,6 +1854,119 @@ async function openChatSessionById(sessionId) {
   }
 }
 
+//LIBRARY SECTION CONTROLLER //
+function getLibraryUserId() {
+  return (
+    (typeof aiClient !== "undefined" && (aiClient.userId || aiClient.user_id)) ||
+    window.__WOLF_USER_ID__ ||
+    "default"
+  );
+}
+
+function sanitizeLibraryEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  return {
+    id: String(entry.id || `upload_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+    name: String(entry.name || "Untitled"),
+    type: String(entry.type || "application/octet-stream"),
+    size: Number(entry.size || 0),
+    isImage: Boolean(entry.isImage),
+    uploadedAt: String(entry.uploadedAt || new Date().toISOString()),
+    sessionId: String(entry.sessionId || ""),
+    sessionTitle: String(entry.sessionTitle || ""),
+  };
+}
+
+function mergeLibraryLists(primaryList = [], fallbackList = []) {
+  const seen = new Set();
+  const merged = [];
+  for (const raw of [...primaryList, ...fallbackList]) {
+    const clean = sanitizeLibraryEntry(raw);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    merged.push(clean);
+  }
+  return merged;
+}
+
+async function syncLibraryWithBackend() {
+  const userId = encodeURIComponent(getLibraryUserId());
+  const localItems = readUploadedFilesVault().map(sanitizeLibraryEntry).filter(Boolean);
+
+  try {
+    const res = await fetch(`${LIBRARY_API_BASE}?user_id=${userId}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    const remoteItems = Array.isArray(data.items)
+      ? data.items.map(sanitizeLibraryEntry).filter(Boolean)
+      : [];
+
+    // If backend is empty but local cache has items, push local items up once
+        // If backend has records, treat backend as source of truth and refresh local cache
+    if (remoteItems.length > 0) {
+      writeUploadedFilesVault(remoteItems);
+      renderUploadedFilesList();
+      return remoteItems;
+    }
+
+    // If backend is empty and local cache has items, seed backend once
+    if (localItems.length > 0) {
+      await fetch(`${LIBRARY_API_BASE}/sync`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: getLibraryUserId(), items: localItems }),
+      });
+      writeUploadedFilesVault(localItems);
+      renderUploadedFilesList();
+      return localItems;
+    }
+
+    writeUploadedFilesVault([]);
+    renderUploadedFilesList();
+    return [];
+    
+    const merged = mergeLibraryLists(remoteItems, localItems);
+    writeUploadedFilesVault(merged);
+    renderUploadedFilesList();
+    return merged;
+  } catch (err) {
+    console.warn("[WolfUI] Using localStorage Library cache (backend offline):", err);
+    renderUploadedFilesList();
+    return localItems;
+  }
+}
+
+async function persistLibraryItemToBackend(entry) {
+  const clean = sanitizeLibraryEntry(entry);
+  if (!clean) return;
+  const userId = encodeURIComponent(getLibraryUserId());
+  try {
+    await fetch(`${LIBRARY_API_BASE}/upsert?user_id=${userId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(clean),
+    });
+  } catch (err) {
+    console.warn("[WolfUI] Queued in localStorage cache; backend sync pending:", err);
+  }
+}
+
+async function deleteLibraryItemFromBackend(itemId) {
+  if (!itemId) return;
+  const userId = encodeURIComponent(getLibraryUserId());
+  try {
+    await fetch(`${LIBRARY_API_BASE}/${encodeURIComponent(itemId)}?user_id=${userId}`, {
+      method: "DELETE",
+    });
+  } catch (err) {
+    console.warn("[WolfUI] Deleted locally; backend delete will retry on sync:", err);
+  }
+}
+
 function initChat() {
   activeLoadToken++;
   getCurrentUserId();
@@ -1683,6 +1985,8 @@ if (innerAiTitleEl) {
 }
 mirrorParentWorkspaceTheme();
 syncWorkspaceVarsToAI();
+syncLibraryWithBackend();
+bindLibrarySearchAndFilter();
 }
 
 initChat();
