@@ -6,8 +6,14 @@ import {
   buildWorkspaceContextForAI,
 } from "../wolf_workspace_bridge.js";
 
+const WOLF_API_BASE_URL =
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "localhost"
+    ? "http://127.0.0.1:8000"
+    : "https://wolf-workspace-production.up.railway.app";
+
 const aiClient = new UniversalAIClient({
-  baseUrl: "http://127.0.0.1:8000",
+  baseUrl: WOLF_API_BASE_URL,
   appId: "wolf_workspace",
   userId: getActiveWorkspaceUser(),
   sessionId: "default",
@@ -52,7 +58,7 @@ const aiClient = new UniversalAIClient({
 const LIBRARY_API_BASE =
   (typeof aiClient !== "undefined" && aiClient.baseUrl
     ? aiClient.baseUrl.replace(/\/+$/, "")
-    : "http://127.0.0.1:8000") + "/ai/library";
+    : WOLF_API_BASE_URL) + "/ai/library";
 
 //EXTERNAL URLS CONTROLLER//
 const WOLF_URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"')\]\]]+)/gi;

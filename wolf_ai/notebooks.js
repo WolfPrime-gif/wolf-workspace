@@ -4,7 +4,12 @@ import {
   handleWorkspaceAction,
 } from "../wolf_workspace_bridge.js";
 
-const BASE_URL = "http://127.0.0.1:8000";
+const BASE_URL =
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "localhost"
+    ? "http://127.0.0.1:8000"
+    : "https://wolf-workspace-production.up.railway.app";
+
 const APP_ID = "wolf_workspace";
 
 const ACCEPTED_DOC_EXTENSIONS =
