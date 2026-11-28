@@ -1,0 +1,1210 @@
+import json
+import os
+import re
+from datetime import datetime, timezone
+import time
+import zlib
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+library_router = APIRouter(prefix="/ai/library", tags=["ai-library"])
+
+LIBRARY_STORAGE_DIR = Path(
+    os.getenv(
+        "WOLF_LIBRARY_STORAGE_DIR",
+        Path(__file__).resolve().parent / "data" / "library_vault",
+    )
+)
+LIBRARY_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+#ETERNL URLs FEATURES
+from html.parser import HTMLParser
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
+
+URL_REGEX = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+]
+
+
+TIMEOUT = (8, 35)
+MEMORY_DIR = Path(
+    os.getenv(
+        "WOLF_MEMORY_STORAGE_DIR",
+        Path(__file__).resolve().parent / "data" / "ai_memory_store",
+    )
+)
+
+MAX_HISTORY = 6
+MAX_DOC_CHARS = 24000
+
+SUPPORTED_TEXT_EXTS = {
+    ".txt", ".md", ".markdown", ".csv", ".json",
+    ".py", ".js", ".ts", ".html", ".css", ".log", ".yaml", ".yml",
+    ".pdf",
+}
+
+MAX_TOTAL_DOC_CHARS = 36000
+
+
+def extract_document_text(filename: str, raw_bytes: bytes) -> tuple[str | None, str | None]:
+    ext = os.path.splitext(filename.lower())[1]
+    if ext not in SUPPORTED_TEXT_EXTS:
+        return None, f"Unsupported file type '{ext or 'unknown'}'."
+
+    if ext == ".pdf":
+        # Lightweight pure-Python extraction for text/Flate streams in PDFs
+        text_chunks: list[str] = []
+        for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw_bytes, re.DOTALL):
+            chunk = match.group(1)
+            candidate = None
+            try:
+                candidate = zlib.decompress(chunk)
+            except zlib.error:
+                candidate = chunk
+
+            # Pull readable text strings inside PDF text operators like (Hello) Tj
+            literals = re.findall(rb"\(([^()\\]{1,500})\)", candidate)
+            if literals:
+                cleaned_parts = [
+                    lit.decode("latin-1", errors="ignore").strip()
+                    for lit in literals
+                    if lit.strip()
+                ]
+                if cleaned_parts:
+                    text_chunks.append(" ".join(cleaned_parts))
+
+        extracted = "\n".join(text_chunks).strip()
+        if not extracted:
+            return (
+                None,
+                f"Could not extract readable text from '{filename}' (it may be scanned or image-based).",
+            )
+        return extracted, None
+
+    try:
+        return raw_bytes.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return raw_bytes.decode("latin-1", errors="replace"), None
+
+
+def add_session_documents(
+    app_id: str,
+    user_id: str,
+    session_id: str,
+    new_docs: list[dict],
+) -> list[dict]:
+    """
+    new_docs items: {"filename": str, "content": str}
+    Stores up to MAX_TOTAL_DOC_CHARS across attached docs in the session.
+    """
+    store = _read_user_store(app_id, user_id)
+    safe_sid = _safe_id(session_id)
+
+    entry = store.setdefault("sessions", {}).get(safe_sid)
+    if not isinstance(entry, dict):
+        first_name = new_docs[0]["filename"] if new_docs else "Document"
+        entry = {
+            "session_id": safe_sid,
+            "title": _make_title(f"Docs: {first_name}"),
+            "updated_at": _now_iso(),
+            "messages": [],
+        }
+
+    existing_docs = entry.get("documents")
+    docs: list[dict] = existing_docs if isinstance(existing_docs, list) else []
+
+    # Backward compatibility if single "document" existed
+    if not docs and isinstance(entry.get("document"), dict):
+        docs.append(entry["document"])
+
+    for item in new_docs:
+        fname = item["filename"]
+        content = item["content"]
+        # Replace if same filename re-uploaded
+        docs = [d for d in docs if d.get("filename") != fname]
+        docs.append({
+            "filename": fname,
+            "content": content,
+            "uploaded_at": _now_iso(),
+        })
+
+    # Enforce total character budget across attached docs
+    used_chars = 0
+    trimmed_docs: list[dict] = []
+    for d in docs:
+        remaining = MAX_TOTAL_DOC_CHARS - used_chars
+        if remaining <= 0:
+            break
+        raw_c = d.get("content", "")
+        sliced = raw_c[:remaining]
+        used_chars += len(sliced)
+        trimmed_docs.append({
+            "filename": d.get("filename", "document"),
+            "content": sliced,
+            "truncated": len(raw_c) > len(sliced),
+            "char_count": len(sliced),
+            "uploaded_at": d.get("uploaded_at") or _now_iso(),
+        })
+
+    entry["documents"] = trimmed_docs
+    entry.pop("document", None)
+    entry["updated_at"] = _now_iso()
+    store["sessions"][safe_sid] = entry
+    _write_user_store(app_id, user_id, store)
+
+    return [
+        {
+            "filename": d["filename"],
+            "truncated": d["truncated"],
+            "char_count": d["char_count"],
+        }
+        for d in trimmed_docs
+    ]
+
+
+def get_session_documents(
+    app_id: str, user_id: str, session_id: str = "default"
+) -> list[dict]:
+    store = _read_user_store(app_id, user_id)
+    entry = store.get("sessions", {}).get(_safe_id(session_id))
+    if not isinstance(entry, dict):
+        return []
+    if isinstance(entry.get("documents"), list):
+        return entry["documents"]
+    if isinstance(entry.get("document"), dict):
+        return [entry["document"]]
+    return []
+
+AI_MODES = {
+    "chat": "Respond naturally and helpfully.",
+    "summarize": (
+        "Provide a clear, well-structured summary highlighting the main ideas, "
+        "purpose, and conclusions. Keep it easy to scan."
+    ),
+    "key_points": (
+        "Extract the most important key points and facts as a clean, concise "
+        "bulleted list."
+    ),
+    "action_items": (
+        "Extract clear, actionable tasks, decisions, or next steps. If the user "
+        "asks to create tasks and an action is available, also include it in 'actions'."
+    ),
+    "explain": (
+        "Explain the topic or attached document simply, clearly, and in plain "
+        "language without unnecessary jargon."
+    ),
+}
+
+# Enforces {"reply": "...", "actions": [{"action": "...", "params_json": "{...}"}]}
+AI_OUTPUT_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "reply": {
+            "type": "STRING",
+            "description": "Natural conversational response shown to the user.",
+        },
+        "actions": {
+            "type": "ARRAY",
+            "description": (
+                "App actions to trigger based on the user's request. "
+                "Return an empty list [] when no action is requested."
+            ),
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {
+                        "type": "STRING",
+                        "description": "Exact action name from available_actions.",
+                    },
+                    "params_json": {
+                        "type": "STRING",
+                        "description": (
+                            "JSON-encoded string of parameters for this action, "
+                            "for example '{\"title\": \"Finish WQL parser\"}'."
+                        ),
+                    },
+                },
+                "required": ["action", "params_json"],
+            },
+        },
+    },
+    "required": ["reply", "actions"],
+}
+
+
+# --- 1. Resilient HTTP Session ---
+
+def _build_http_session() -> requests.Session:
+    retry_policy = Retry(
+        total=1,
+        connect=1,
+        read=0,
+        backoff_factor=0.3,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET", "POST"],
+    )
+    adapter = HTTPAdapter(max_retries=retry_policy)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+HTTP = _build_http_session()
+
+
+# --- 2. Strict User- & App-Isolated Memory Storage ---
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _make_title(prompt: str) -> str:
+    cleaned = " ".join(prompt.strip().split())
+    if len(cleaned) <= 36:
+        return cleaned or "New Chat"
+    return cleaned[:33].rstrip() + "..."
+
+
+def _safe_id(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", value.strip())
+    if not cleaned:
+        raise ValueError("Invalid empty identifier.")
+    return cleaned[:100]
+
+
+def _user_memory_path(app_id: str, user_id: str) -> str:
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    return str(MEMORY_DIR / f"{_safe_id(app_id)}__{_safe_id(user_id)}.json")
+
+def _read_user_store(app_id: str, user_id: str) -> dict:
+    path = _user_memory_path(app_id, user_id)
+    default_store = {"app_id": app_id, "user_id": user_id, "sessions": {}}
+    if not os.path.exists(path):
+        return default_store
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
+            return data
+    except (json.JSONDecodeError, OSError):
+        pass
+    return default_store
+
+
+def _write_user_store(app_id: str, user_id: str, store: dict) -> None:
+    path = _user_memory_path(app_id, user_id)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(store, f, indent=2, ensure_ascii=False)
+
+
+def load_user_session(app_id: str, user_id: str, session_id: str = "default") -> list[dict]:
+    store = _read_user_store(app_id, user_id)
+    entry = store.get("sessions", {}).get(_safe_id(session_id))
+    if isinstance(entry, list):
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("messages"), list):
+        return entry["messages"]
+    return []
+
+def save_user_session(
+    app_id: str,
+    user_id: str,
+    history: list[dict],
+    session_id: str = "default",
+    title_seed: str | None = None,
+) -> None:
+    store = _read_user_store(app_id, user_id)
+    safe_sid = _safe_id(session_id)
+    existing = store.setdefault("sessions", {}).get(safe_sid)
+
+    existing_title = existing.get("title") if isinstance(existing, dict) else None
+    existing_docs = existing.get("documents") if isinstance(existing, dict) else None
+    existing_doc = existing.get("document") if isinstance(existing, dict) else None
+    existing_nb = existing.get("notebook") if isinstance(existing, dict) else None
+
+    title = existing_title or _make_title(
+        title_seed or (history[0]["content"] if history else "New Chat")
+    )
+
+    session_obj = {
+        "session_id": safe_sid,
+        "title": title,
+        "updated_at": _now_iso(),
+        "messages": history,
+    }
+    if isinstance(existing_docs, list):
+        session_obj["documents"] = existing_docs
+    elif isinstance(existing_doc, dict):
+        session_obj["document"] = existing_doc
+    if isinstance(existing_nb, str) and existing_nb.strip():
+        session_obj["notebook"] = existing_nb.strip()
+
+    store["sessions"][safe_sid] = session_obj
+    _write_user_store(app_id, user_id, store)
+
+def list_user_sessions(app_id: str, user_id: str) -> list[dict]:
+    store = _read_user_store(app_id, user_id)
+    items = []
+    for sid, entry in store.get("sessions", {}).items():
+        if isinstance(entry, dict):
+            msgs = entry.get("messages", [])
+            items.append({
+                "session_id": entry.get("session_id", sid),
+                "title": entry.get("title") or "New Chat",
+                "updated_at": entry.get("updated_at") or "",
+                "message_count": len(msgs) if isinstance(msgs, list) else 0,
+            })
+        elif isinstance(entry, list):
+            items.append({
+                "session_id": sid,
+                "title": "Chat",
+                "updated_at": "",
+                "message_count": len(entry),
+            })
+
+    items.sort(key=lambda x: x["updated_at"], reverse=True)
+    return items
+
+
+def delete_user_session(app_id: str, user_id: str, session_id: str) -> bool:
+    store = _read_user_store(app_id, user_id)
+    safe_sid = _safe_id(session_id)
+    if safe_sid in store.get("sessions", {}):
+        del store["sessions"][safe_sid]
+        _write_user_store(app_id, user_id, store)
+        return True
+    return False
+
+
+def set_session_document(
+    app_id: str,
+    user_id: str,
+    session_id: str,
+    filename: str,
+    content: str,
+) -> dict:
+    store = _read_user_store(app_id, user_id)
+    safe_sid = _safe_id(session_id)
+    trimmed = content[:MAX_DOC_CHARS]
+    truncated = len(content) > MAX_DOC_CHARS
+
+    entry = store.setdefault("sessions", {}).get(safe_sid)
+    if not isinstance(entry, dict):
+        entry = {
+            "session_id": safe_sid,
+            "title": _make_title(f"Doc: {filename}"),
+            "updated_at": _now_iso(),
+            "messages": [],
+        }
+
+    entry["document"] = {
+        "filename": filename,
+        "content": trimmed,
+        "truncated": truncated,
+        "char_count": len(trimmed),
+        "uploaded_at": _now_iso(),
+    }
+    entry["updated_at"] = _now_iso()
+    store["sessions"][safe_sid] = entry
+    _write_user_store(app_id, user_id, store)
+
+    return {
+        "filename": filename,
+        "truncated": truncated,
+        "char_count": len(trimmed),
+    }
+
+
+def get_session_document(
+    app_id: str, user_id: str, session_id: str = "default"
+) -> dict | None:
+    store = _read_user_store(app_id, user_id)
+    entry = store.get("sessions", {}).get(_safe_id(session_id))
+    if isinstance(entry, dict) and isinstance(entry.get("document"), dict):
+        return entry["document"]
+    return None
+
+
+# --- 3. Universal Role + Mode + Document + Actions Prompt Builder ---
+
+def _build_effective_role(
+    system_role: str,
+    available_actions: list[dict] | None,
+    mode: str = "chat",
+    attached_docs: list[dict] | None = None,
+    notebooks_context: str = "",
+    memory_context: str = "",
+    workspace_context_str: str = "",
+    url_context: str = "",
+) -> str:
+    base = (system_role or "You are a helpful universal AI assistant.").strip()
+    mode_key = (mode or "chat").strip().lower()
+    mode_instruction = AI_MODES.get(mode_key, AI_MODES["chat"])
+
+    parts: list[str] = [
+        base,
+        f"Active Mode ({mode_key}): {mode_instruction}",
+        "Keep 'reply' clear, direct, and concise by default unless the user asks for a deep dive or long breakdown.",
+    ]
+
+    if attached_docs:
+        doc_blocks = []
+        for doc in attached_docs:
+            if doc and doc.get("content"):
+                doc_name = doc.get("filename", "uploaded_document")
+                doc_body = doc["content"]
+                doc_blocks.append(
+                    f"Document: '{doc_name}'\n--- BEGIN ---\n{doc_body}\n--- END ---"
+                )
+        if doc_blocks:
+            parts.append("Attached Documents:\n\n" + "\n\n".join(doc_blocks))
+
+    if notebooks_context:
+        parts.append(notebooks_context)
+
+    if memory_context:
+        parts.append(memory_context)
+
+    if workspace_context_str:
+        parts.append(workspace_context_str)
+
+    if url_context:
+        parts.append(url_context)
+
+    if not available_actions:
+        parts.append(
+            "No external app actions are available for this request. "
+            "Always set 'actions' to []."
+        )
+    else:
+        actions_spec = json.dumps(available_actions, indent=2)
+        parts.append(
+            "You are connected to an external app. Only use actions listed below "
+            "when the user clearly asks to perform one of them. If no action fits, "
+            "set 'actions' to [] and still write a helpful 'reply'.\n"
+            f"Available actions:\n{actions_spec}"
+        )
+
+    parts.append(
+        "Project Targeting & Creation Rules:\n"
+        "- When creating a task or note for an existing project, match the project mentioned "
+        "by the user in 'Wolf Workspace Data' and include its exact 'id' as 'projectId' "
+        "and its name as 'projectName' in params_json. Do NOT default to the first project "
+        "unless the user asks for it or no other project is specified/active.\n"
+        "- If the user asks to create a new project, emit a 'create_project' action with "
+        "'name' (and optional 'description') in params_json.\n"
+        "- If the user asks to create a new project AND add a task or note to it in the same "
+        "request, emit 'create_project' first, then 'create_task' / 'create_note' with "
+        "'projectName' set to that new project's name."
+    )
+
+    return "\n\n".join(parts)
+
+#EXTERNAL URLs FEATURES
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._chunks: list[str] = []
+        self._skip = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in ("script", "style", "noscript"):
+            self._skip = True
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ("script", "style", "noscript"):
+            self._skip = False
+
+    def handle_data(self, data):
+        if not self._skip:
+            cleaned = " ".join(data.split())
+            if cleaned:
+                self._chunks.append(cleaned)
+
+    def text(self) -> str:
+        return "\n".join(self._chunks)
+
+
+def extract_urls_from_text(text: str, limit: int = 25) -> list[str]:
+    if not text:
+        return []
+    found = URL_REGEX.findall(text)
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in found:
+        clean = raw.rstrip(".,;:!?")
+        if clean and clean not in seen:
+            seen.add(clean)
+            urls.append(clean)
+            if len(urls) >= limit:
+                break
+    return urls
+
+
+def _is_safe_public_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return False
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            addr = ipaddress.ip_address(info[4][0])
+            if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def fetch_external_url_text(url: str, max_chars: int = 12000) -> dict:
+    clean_url = (url or "").strip()
+    if not _is_safe_public_url(clean_url):
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": "URL scheme or host is not allowed.",
+            "text": "",
+        }
+    try:
+        res = HTTP.get(
+            clean_url,
+            headers={"User-Agent": "WolfAI-Fetcher/1.0"},
+            timeout=(6, 15),
+        )
+        res.raise_for_status()
+        content_type = (res.headers.get("Content-Type") or "").lower()
+        raw_body = res.text or ""
+        if "html" in content_type or "<html" in raw_body[:400].lower():
+            parser = _TextExtractor()
+            parser.feed(raw_body)
+            extracted = parser.text()
+        else:
+            extracted = raw_body
+        return {
+            "ok": True,
+            "url": clean_url,
+            "text": extracted[:max_chars],
+            "found_urls": extract_urls_from_text(raw_body),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "url": clean_url,
+            "error": str(exc),
+            "text": "",
+        }
+
+
+def _build_url_context(prompt: str, attached_docs: list[dict] | None = None) -> str:
+    doc_url_blocks: list[str] = []
+    all_doc_urls: list[str] = []
+
+    for doc in attached_docs or []:
+        if not isinstance(doc, dict):
+            continue
+        fname = str(doc.get("filename") or "document").strip()
+        content = str(doc.get("content") or "")
+        found_in_doc = extract_urls_from_text(content, limit=20)
+        if found_in_doc:
+            all_doc_urls.extend(found_in_doc)
+            doc_url_blocks.append(
+                f"- {fname}: " + ", ".join(found_in_doc)
+            )
+
+    prompt_urls = extract_urls_from_text(prompt or "", limit=5)
+
+    # Fetch URLs mentioned directly in the user's prompt when they ask to open/read/check/fetch/pull them
+    wants_fetch = bool(
+        re.search(r"\b(open|read|fetch|pull|visit|check|summarize|inspect|browse)\b", prompt or "", re.I)
+    )
+    urls_to_fetch: list[str] = []
+    for u in prompt_urls:
+        if u not in urls_to_fetch:
+            urls_to_fetch.append(u)
+
+    if not urls_to_fetch and wants_fetch and all_doc_urls:
+        # If user says "open the link in the doc" without repeating the URL, pull the first doc URL
+        urls_to_fetch.append(all_doc_urls[0])
+
+    fetched_blocks: list[str] = []
+    for target_url in urls_to_fetch[:2]:
+        fetched = fetch_external_url_text(target_url, max_chars=8000)
+        if fetched.get("ok") and fetched.get("text"):
+            fetched_blocks.append(
+                f"Fetched URL: {target_url}\n--- PAGE CONTENT ---\n{fetched['text']}\n--- END PAGE CONTENT ---"
+            )
+        elif fetched.get("error"):
+            fetched_blocks.append(
+                f"Fetched URL: {target_url}\n[Could not fetch page: {fetched['error']}]"
+            )
+
+    sections: list[str] = []
+    if doc_url_blocks:
+        sections.append(
+            "URLs Found in Attached Documents:\n"
+            + "\n".join(doc_url_blocks)
+            + "\n(When the user asks for links/URLs, include the exact URLs so they can click to open them.)"
+        )
+    if prompt_urls:
+        sections.append("URLs in User Prompt:\n- " + "\n- ".join(prompt_urls))
+    if fetched_blocks:
+        sections.append("\n\n".join(fetched_blocks))
+
+    return "\n\n".join(sections)
+
+
+def _decode_actions(raw_actions: object, allowed_names: set[str] | None) -> list[dict]:
+    if not isinstance(raw_actions, list):
+        return []
+
+    decoded: list[dict] = []
+    for item in raw_actions:
+        if not isinstance(item, dict):
+            continue
+        action_name = str(item.get("action", "")).strip()
+        if not action_name:
+            continue
+        if allowed_names is not None and action_name not in allowed_names:
+            continue
+
+        raw_params = item.get("params_json", "{}")
+        if isinstance(raw_params, dict):
+            params = raw_params
+        elif isinstance(raw_params, str):
+            try:
+                parsed_params = json.loads(raw_params)
+                params = parsed_params if isinstance(parsed_params, dict) else {}
+            except json.JSONDecodeError:
+                params = {}
+        else:
+            params = {}
+
+        decoded.append({"action": action_name, "params": params})
+
+    return decoded
+
+
+# --- 4. Gemini Call with Structured JSON Schema ---
+
+def _call_gemini(
+    messages: list[dict], effective_role: str
+) -> tuple[dict | None, str | None]:
+    gemini_contents = [
+        {
+            "role": "model" if msg["role"] == "assistant" else "user",
+            "parts": [{"text": msg["content"]}],
+        }
+        for msg in messages
+    ]
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
+    }
+    payload = {
+        "system_instruction": {"parts": [{"text": effective_role}]},
+        "contents": gemini_contents,
+        "generationConfig": {
+            "maxOutputTokens": 600,
+            "responseMimeType": "application/json",
+            "responseJsonSchema": AI_OUTPUT_SCHEMA,
+        },
+    }
+
+    last_error_code = "AI_UNAVAILABLE"
+    for model in GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            res = HTTP.post(url, headers=headers, json=payload, timeout=TIMEOUT)
+            if res.ok:
+                raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, dict) and "reply" in parsed:
+                    return parsed, None
+                last_error_code = "INVALID_AI_FORMAT"
+                continue
+            if res.status_code in (429, 503):
+                last_error_code = "AI_BUSY"
+                continue
+            if res.status_code in (401, 403):
+                return None, "AUTH_CONFIG_ERROR"
+            last_error_code = f"HTTP_{res.status_code}"
+            m_start = time.perf_counter()
+            print(f"[WolfAI] Calling Gemini model: {model} ...")
+            elapsed_ms = (time.perf_counter() - m_start) * 1000
+            print(f"[WolfAI] {model} -> status={res. status_code} in {elapsed_ms:.0f}ms")
+        except json.JSONDecodeError:
+            last_error_code = "INVALID_AI_FORMAT"
+        except requests.Timeout:
+            last_error_code = "NETWORK_TIMEOUT"
+        except requests.ConnectionError:
+            last_error_code = "NETWORK_OFFLINE"
+        except requests.RequestException:
+            last_error_code = "NETWORK_ERROR"
+    
+
+    return None, last_error_code
+    
+
+# --- 5. Public Universal Entry Point ---
+
+def ask_ai(
+    app_id: str,
+    user_id: str,
+    prompt: str,
+    session_id: str = "default",
+    mode: str = "chat",
+    system_role: str = "You are a helpful universal AI assistant.",
+    
+    available_actions: list[dict] | None = None,
+    workspace_context: dict | None = None,
+) -> dict:
+
+    if not app_id or not user_id:
+        return {
+            "ok": False,
+            "error_code": "MISSING_IDENTITY",
+            "message": "Both app_id and user_id are required.",
+        }
+    t_start = time.perf_counter()
+    print(f"[WolfAI] ask_ai start | user={user_id} session={session_id} mode={mode}")
+   
+    history = load_user_session(app_id, user_id, session_id)
+    messages = history[-MAX_HISTORY:] + [{"role": "user", "content": prompt}]
+    store = _read_user_store(app_id, user_id)
+    attached_docs = get_session_documents(app_id, user_id, session_id)
+    notebooks_ctx = _build_notebooks_context(store)
+    memory_ctx = _build_prior_chat_memory(store, session_id)
+    workspace_ctx_str = _build_workspace_context(workspace_context)
+    url_ctx = _build_url_context(prompt, attached_docs=attached_docs)
+
+    effective_role = _build_effective_role(
+        system_role=system_role,
+        available_actions=available_actions,
+        mode=mode,
+        attached_docs=attached_docs,
+        notebooks_context=notebooks_ctx,
+        memory_context=memory_ctx,
+        workspace_context_str=workspace_ctx_str,
+        url_context=url_ctx,
+    )
+
+
+    parsed, error_code = _call_gemini(messages, effective_role)
+
+    if error_code or not parsed:
+        friendly_messages = {
+            "NETWORK_OFFLINE": "No internet connection. Please check your network and retry.",
+            "NETWORK_TIMEOUT": "The connection was too slow and timed out. Tap to retry.",
+            "AI_BUSY": "The AI is temporarily busy. Please try again in a moment.",
+            "AUTH_CONFIG_ERROR": "Server AI key configuration error.",
+            "INVALID_AI_FORMAT": "AI returned an unreadable format. Please retry.",
+        }
+        return {
+            "ok": False,
+            "error_code": error_code or "UNKNOWN_ERROR",
+            "message": friendly_messages.get(
+                error_code, "Something went wrong reaching the AI. Please retry."
+            ),
+        }
+
+    reply_text = str(parsed.get("reply", "")).strip()
+    allowed_names = (
+        {a["action"] for a in available_actions if isinstance(a, dict) and "action" in a}
+        if available_actions
+        else None
+    )
+    decoded_actions = _decode_actions(parsed.get("actions"), allowed_names)
+
+    updated_history = history + [
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": reply_text},
+    ]
+    save_user_session(app_id, user_id, updated_history,  session_id, title_seed=prompt)
+    total_ms = (time.perf_counter() - t_start) * 1000
+    print(f"[WolfAI] ask_ai complete in {total_ms:.0f}ms |   ok=True actions={len(decoded_actions)}")
+    return {
+        "ok": True,
+        "app_id": app_id,
+        "user_id": user_id,
+        "session_id": session_id,
+        "reply": reply_text,
+        "actions": decoded_actions,
+    }
+    
+    
+MAX_WORKSPACE_CHARS = 2500
+
+
+def _build_workspace_context(workspace_context: dict | None) -> str:
+    if not isinstance(workspace_context, dict):
+        return ""
+    projects = workspace_context.get("projects")
+    if not isinstance(projects, list) or not projects:
+        return ""
+
+    active_proj_id = str(
+        workspace_context.get("active_project_id")
+        or workspace_context.get("activeProjectId")
+        or ""
+    ).strip()
+
+    blocks: list[str] = []
+    used = 0
+    if active_proj_id:
+        header_active = f"Active Project ID: {active_proj_id}\n\n"
+        blocks.append(header_active)
+        used += len(header_active)
+
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        proj_id = str(proj.get("id") or "").strip()
+        name = str(proj.get("name") or "Untitled Project").strip()
+        desc = str(proj.get("description") or "").strip()
+        cat = str(proj.get("category") or "").strip()
+
+        id_tag = f" (id: {proj_id})" if proj_id else ""
+        active_tag = " [ACTIVE]" if proj_id and proj_id == active_proj_id else ""
+        lines = [f"Project: {name}{id_tag}{active_tag}" + (f" [{cat}]" if cat else "")]
+        if desc:
+            lines.append(f"  Description: {desc[:250]}")
+
+        tasks = proj.get("tasks") if isinstance(proj.get("tasks"), list) else []
+        if tasks:
+            task_strs = [
+                f"{t.get('text', '')} ({t.get('status', 'todo')})"
+                for t in tasks[:12]
+                if isinstance(t, dict) and t.get("text")
+            ]
+            if task_strs:
+                lines.append("  Tasks: " + "; ".join(task_strs))
+
+        notes = proj.get("notes") if isinstance(proj.get("notes"), list) else []
+        if notes:
+            note_strs = [
+                f"{n.get('title', 'Note')}: {str(n.get('content') or '')[:180].strip()}"
+                for n in notes[:8]
+                if isinstance(n, dict)
+            ]
+            if note_strs:
+                lines.append("  Notes: " + " | ".join(note_strs))
+
+        files = proj.get("files") if isinstance(proj.get("files"), list) else []
+        if files:
+            file_strs = []
+            for f in files[:8]:
+                if not isinstance(f, dict) or not f.get("name"):
+                    continue
+                preview = str(f.get("textPreview") or "").strip()[:300]
+                if preview:
+                    file_strs.append(f"{f['name']} [preview: {preview}]")
+                else:
+                    file_strs.append(f"{f['name']} ({f.get('type') or 'file'})")
+            if file_strs:
+                lines.append("  Uploaded Files: " + "; ".join(file_strs))
+
+        block_text = "\n".join(lines)
+        if used + len(block_text) > MAX_WORKSPACE_CHARS:
+            break
+        used += len(block_text)
+        blocks.append(block_text)
+
+    if not blocks:
+        return ""
+    return "Wolf Workspace Data (Projects, Tasks, Notes & Uploaded Files):\n" + "\n\n".join(blocks)
+
+
+#NOTEBOOK AND CHAT MEMORY ACCESS
+MAX_MEMORY_TURNS = 10
+MAX_NOTEBOOK_CHARS = 2000
+
+
+def _normalize_notebooks(store: dict) -> dict:
+    raw_nb = store.get("notebooks")
+    notebooks: dict[str, dict] = raw_nb if isinstance(raw_nb, dict) else {}
+
+    # Also ensure any notebook names referenced on sessions exist
+    for sid, entry in (store.get("sessions") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        nb_name = (entry.get("notebook") or "").strip()
+        if nb_name:
+            bucket = notebooks.setdefault(
+                nb_name,
+                {"name": nb_name, "updated_at": _now_iso(), "items": []},
+            )
+            items = bucket.setdefault("items", [])
+            ref_id = f"chat:{sid}"
+            if not any(it.get("ref_id") == ref_id for it in items):
+                items.append({
+                    "id": f"item_{sid}",
+                    "ref_id": ref_id,
+                    "title": entry.get("title") or sid,
+                    "content": f"Linked chat session ({sid}) with {len(entry.get('messages') or [])} messages.",
+                    "created_at": _now_iso(),
+                })
+    return notebooks
+
+
+def get_user_notebooks(app_id: str, user_id: str) -> list[dict]:
+    store = _read_user_store(app_id, user_id)
+    nb_map = _normalize_notebooks(store)
+    result = []
+    for name, data in nb_map.items():
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        result.append({
+            "name": name,
+            "updated_at": data.get("updated_at") or _now_iso(),
+            "items": items,
+        })
+    result.sort(key=lambda x: x["updated_at"], reverse=True)
+    return result
+
+
+def add_notebook_entry(
+    app_id: str,
+    user_id: str,
+    notebook_name: str,
+    title: str,
+    content: str,
+) -> list[dict]:
+    clean_nb = (notebook_name or "").strip()
+    if not clean_nb:
+        raise ValueError("Notebook name is required.")
+
+    store = _read_user_store(app_id, user_id)
+    nb_map = _normalize_notebooks(store)
+    bucket = nb_map.setdefault(
+        clean_nb,
+        {"name": clean_nb, "updated_at": _now_iso(), "items": []},
+    )
+    items = bucket.setdefault("items", [])
+    items.insert(0, {
+        "id": f"note_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+        "title": (title or "Note").strip(),
+        "content": (content or "").strip(),
+        "created_at": _now_iso(),
+    })
+    bucket["updated_at"] = _now_iso()
+    store["notebooks"] = nb_map
+    _write_user_store(app_id, user_id, store)
+    return get_user_notebooks(app_id, user_id)
+
+
+def _build_prior_chat_memory(store: dict, current_session_id: str) -> str:
+    """Pulls recent context from prior chats/messages so Wolf AI remembers the user."""
+    sessions = store.get("sessions") or {}
+    safe_cur = _safe_id(current_session_id)
+    memory_lines: list[str] = []
+
+    # Recent messages in current session (excluding the newest message just appended)
+    cur_entry = sessions.get(safe_cur)
+    if isinstance(cur_entry, dict):
+        cur_msgs = cur_entry.get("messages") or []
+        for m in cur_msgs[-(MAX_MEMORY_TURNS + 1):-1]:
+            role = "User" if m.get("role") == "user" else "Wolf AI"
+            txt = str(m.get("content") or "").strip()[:400]
+            if txt:
+                memory_lines.append(f"[Current Chat · {role}] {txt}")
+
+    # Brief snippets from other recent sessions for cross-chat continuity
+    other_sessions = [
+        s for sid, s in sessions.items()
+        if sid != safe_cur and isinstance(s, dict) and (s.get("messages") or [])
+    ]
+    other_sessions.sort(key=lambda s: str(s.get("updated_at") or ""), reverse=True)
+
+    for s in other_sessions[:4]:
+        stitle = s.get("title") or s.get("session_id") or "Past Chat"
+        msgs = s.get("messages") or []
+        last_user = next(
+            (str(m.get("content") or "").strip()[:240] for m in reversed(msgs) if m.get("role") == "user"),
+            "",
+        )
+        if last_user:
+            memory_lines.append(f"[Past Chat '{stitle}'] User asked: {last_user}")
+
+    if not memory_lines:
+        return ""
+    return "User Conversation Memory:\n" + "\n".join(memory_lines[-12:])
+
+
+def _build_notebooks_context(store: dict) -> str:
+    nb_map = _normalize_notebooks(store)
+    if not nb_map:
+        return ""
+
+    blocks: list[str] = []
+    total_chars = 0
+
+    for nb_name, data in nb_map.items():
+        items = data.get("items") or []
+        item_lines = []
+        for it in items[:15]:
+            it_title = str(it.get("title") or "Entry").strip()
+            it_body = str(it.get("content") or "").strip()
+            line = f"- {it_title}: {it_body}" if it_body else f"- {it_title}"
+            if total_chars + len(line) > MAX_NOTEBOOK_CHARS:
+                break
+            total_chars += len(line)
+            item_lines.append(line)
+        blocks.append(f"Notebook '{nb_name}':\n" + ("\n".join(item_lines) if item_lines else "(empty)"))
+
+    return "Wolf Workspace Notebooks:\n" + "\n\n".join(blocks)
+
+def update_notebook_entry(
+    app_id: str,
+    user_id: str,
+    notebook_name: str,
+    item_id: str,
+    title: str,
+    content: str,
+) -> list[dict]:
+    clean_nb = (notebook_name or "").strip()
+    store = _read_user_store(app_id, user_id)
+    nb_map = _normalize_notebooks(store)
+    bucket = nb_map.get(clean_nb)
+    if not isinstance(bucket, dict):
+        raise ValueError("Notebook not found.")
+
+    items = bucket.get("items") if isinstance(bucket.get("items"), list) else []
+    updated = False
+    for it in items:
+        if str(it.get("id")) == str(item_id):
+            it["title"] = (title or "Note").strip()
+            it["content"] = (content or "").strip()
+            it["updated_at"] = _now_iso()
+            updated = True
+            break
+
+    if not updated:
+        raise ValueError("Notebook item not found.")
+
+    bucket["updated_at"] = _now_iso()
+    store["notebooks"] = nb_map
+    _write_user_store(app_id, user_id, store)
+    return get_user_notebooks(app_id, user_id)
+
+
+def delete_notebook_entry(
+    app_id: str,
+    user_id: str,
+    notebook_name: str,
+    item_id: str,
+) -> list[dict]:
+    clean_nb = (notebook_name or "").strip()
+    store = _read_user_store(app_id, user_id)
+    nb_map = _normalize_notebooks(store)
+    bucket = nb_map.get(clean_nb)
+    if not isinstance(bucket, dict):
+        raise ValueError("Notebook not found.")
+
+    items = bucket.get("items") if isinstance(bucket.get("items"), list) else []
+    new_items = [it for it in items if str(it.get("id")) != str(item_id)]
+    if len(new_items) == len(items):
+        raise ValueError("Notebook item not found.")
+
+    bucket["items"] = new_items
+    bucket["updated_at"] = _now_iso()
+    store["notebooks"] = nb_map
+    _write_user_store(app_id, user_id, store)
+    return get_user_notebooks(app_id, user_id)
+
+#FILES SAVES AND HANDLER
+class LibraryFileRecord(BaseModel):
+    id: str
+    name: str
+    type: str = "application/octet-stream"
+    size: int = 0
+    isImage: bool = False
+    uploadedAt: str
+    sessionId: str = ""
+    sessionTitle: str = ""
+
+
+class LibraryBatchPayload(BaseModel):
+    user_id: str = "default"
+    items: list[LibraryFileRecord]
+
+
+def _library_user_path(user_id: str) -> Path:
+    safe_user = "".join(
+        ch if ch.isalnum() or ch in ("_", "-", "@", ".") else "_"
+        for ch in (user_id or "default")
+    )
+    return LIBRARY_STORAGE_DIR / f"{safe_user}.json"
+
+
+def _load_library_records(user_id: str) -> list[dict]:
+    path = _library_user_path(user_id)
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def _save_library_records_atomic(user_id: str, items: list[dict]) -> None:
+    path = _library_user_path(user_id)
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+@library_router.get("")
+def list_library_files(user_id: str = Query("default")):
+    return {
+        "ok": True,
+        "storage_path": str(_library_user_path(user_id)),
+        "items": _load_library_records(user_id),
+    }
+
+
+@library_router.post("/upsert")
+def upsert_library_file(item: LibraryFileRecord, user_id: str = Query("default")):
+    payload = item.model_dump()
+    existing = _load_library_records(user_id)
+    updated = [row for row in existing if row.get("id") != payload["id"]]
+    updated.insert(0, payload)
+    _save_library_records_atomic(user_id, updated)
+    return {"ok": True, "item": payload, "items": updated}
+
+
+@library_router.put("/sync")
+def sync_library_files(payload: LibraryBatchPayload):
+    clean_items = [row.model_dump() for row in payload.items]
+    _save_library_records_atomic(payload.user_id, clean_items)
+    return {"ok": True, "items": clean_items}
+
+
+@library_router.delete("/{item_id}")
+def delete_library_file(item_id: str, user_id: str = Query("default")):
+    existing = _load_library_records(user_id)
+    remaining = [row for row in existing if row.get("id") != item_id]
+    if len(remaining) == len(existing):
+        raise HTTPException(status_code=404, detail="Library file not found")
+    _save_library_records_atomic(user_id, remaining)
+    return {"ok": True, "deleted_id": item_id, "items": remaining}
+
