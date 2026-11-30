@@ -1918,7 +1918,8 @@ if (signupForm) {
 
         if (!nameEl || !emailEl || !passwordEl || !submitBtn) return;
 
-        const email = emailEl.value;
+        const name = nameEl.value.trim();
+        const email = emailEl.value.trim();
         const password = passwordEl.value;
 
         const originalText = submitBtn.innerHTML;
@@ -1930,6 +1931,13 @@ if (signupForm) {
         try {
             const userCredential = await auth.createUserWithEmailAndPassword(email, password);
             await userCredential.user.sendEmailVerification();
+
+            if (typeof notifyTrackerSignup === 'function') {
+                await notifyTrackerSignup({
+                    name: name || email.split("@")[0],
+                    email
+                });
+            }
 
             if (displayUserEmail) displayUserEmail.textContent = email;
             if (signupView) signupView.classList.add('hidden');
@@ -1974,11 +1982,16 @@ const checkVerifyBtn = document.getElementById('checkVerificationBtn');
 if (checkVerifyBtn) {
     checkVerifyBtn.addEventListener('click', async () => {
         const user = auth.currentUser;
-        if (user) {    
-            await user.reload(); 
-            if (auth.currentUser.emailVerified) {
-                alert('Email verified successfully! Welcome to Wolf Workspace.');
-                handleLogin(auth.currentUser.email);
+        if (auth.currentUser.emailVerified) {
+    if (typeof notifyTrackerLogin === "function") {
+        await notifyTrackerLogin({
+            name: auth.currentUser.displayName || auth.currentUser.email.split("@")[0],
+            email: auth.currentUser.email
+        });
+    
+    alert('Email verified successfully! Welcome to Wolf Workspace.');
+    handleLogin(auth.currentUser.email);
+
             } else {
                 alert('Email is not verified yet. Please check your Gmail inbox/spam and tap the verification link first.');
             }
@@ -2124,7 +2137,12 @@ if (loginForm) {
             }
 
             loginSuccessful = true;
-
+              if (typeof notifyTrackerLogin === "function") {
+                  await notifyTrackerLogin({
+                  name: user.displayName || user.email.split("@")[0],
+                  email: user.email
+                });
+              }
             if (typeof handleLogin === 'function') {
                 await handleLogin(user.email);
             } else {
