@@ -54,13 +54,13 @@ const aiClient = new UniversalAIClient({
 });
 
 //LIBRARY API ROUTE CONNECTOR
-//const LIBRARY_API_BASE =
-//  (typeof aiClient !== "undefined" && aiClient.baseUrl
-    //? aiClient.baseUrl.replace(/\/+$/, "")
-   // : WOLF_API_BASE_URL) + "/ai/library";
-//const SYNC_AI_LIBRARY = false;
+const LIBRARY_API_BASE =
+ (typeof aiClient !== "undefined" && aiClient.baseUrl
+    ? aiClient.baseUrl.replace(/\/+$/, "")
+    : WOLF_API_BASE_URL) + "/ai/library";
+const SYNC_AI_LIBRARY = false;
 
-//EXTERNAL URLS CONTROLLER//
+//EXTERNAL URLS CONTROLLER
 const WOLF_URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"')\]\]]+)/gi;
 
 function healWrappedUrls(text) {
