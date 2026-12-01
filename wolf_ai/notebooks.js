@@ -350,21 +350,6 @@ if (saveEditBtn) {
   });
 }
 
-function collectNotebookNames(apiNotebooks) {
-  const names = new Set();
-  for (const nb of apiNotebooks || []) {
-    if (nb && nb.name) names.add(String(nb.name).trim());
-  }
-  const metaMap = readJson(getChatMetaKey(), {});
-  for (const m of Object.values(metaMap)) {
-    if (m && m.notebook) names.add(String(m.notebook).trim());
-  }
-  if (names.size === 0) {
-    names.add("Wolf collections");
-  }
-  return Array.from(names).filter(Boolean);
-}
-
 function renderNotebookSelect(names) {
   if (!nbSelectEl) return;
   const prev = nbSelectEl.value;
@@ -719,17 +704,44 @@ function renderCollections(mergedNotebooks) {
 //AND NEW NOTEBOOK COLLECTION NAME//
 const nbNewCollectionInput = document.getElementById("nb-new-collection-input");
 const nbCreateCollectionBtn = document.getElementById("nb-create-collection-btn");
+function collectNotebookNames(apiNotebooks) {
+  const names = new Set();
 
-function createNotebookCollection(rawName) {
+  for (const nb of apiNotebooks || []) {
+    if (nb && nb.name) names.add(String(nb.name).trim());
+  }
+
+  const cachedList = readJson(getNotebooksCacheKey(), []);
+  for (const nb of Array.isArray(cachedList) ? cachedList : []) {
+    if (nb && nb.name) names.add(String(nb.name).trim());
+  }
+
+  const metaMap = readJson(getChatMetaKey(), {});
+  for (const m of Object.values(metaMap || {})) {
+    if (m && m.notebook) names.add(String(m.notebook).trim());
+  }
+
+  if (names.size === 0) {
+    names.add("Wolf collections");
+  }
+
+  return Array.from(names).filter(Boolean);
+}
+
+async function createNotebookCollection(rawName) {
   const name = String(rawName || "").trim();
   if (!name) return;
 
   const cacheKey = getNotebooksCacheKey();
+  const userId = getCurrentUserId();
   const cached = readJson(cacheKey, []);
-  const exists = Array.isArray(cached) && cached.some((n) => n && n.name === name);
+  const exists =
+    Array.isArray(cached) &&
+    cached.some((n) => n && String(n.name).trim().toLowerCase() === name.toLowerCase());
+
+  let nextList = Array.isArray(cached) ? [...cached] : [];
 
   if (!exists) {
-    const nextList = Array.isArray(cached) ? [...cached] : [];
     nextList.unshift({
       name,
       updated_at: new Date().toISOString(),
@@ -737,11 +749,35 @@ function createNotebookCollection(rawName) {
       docs: [],
     });
     writeJson(cacheKey, nextList);
-  notifyWorkspaceTracker("updated notebooks");
-
   }
 
-  renderNotebooksView(readJson(cacheKey, []));
+  // Persist collection on the backend so it survives page refreshes
+  try {
+    const res = await fetch(`${BASE_URL}/api/notebooks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        app_id: APP_ID,
+        user_id: userId,
+        notebook: name,
+        // Adjust or omit fields below if your backend requires a note or accepts an empty collection
+        title: "",
+        content: "",
+        create_collection_only: true,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && data.ok && Array.isArray(data.notebooks)) {
+      nextList = mergeNotebookEntries(data.notebooks);
+      writeJson(cacheKey, nextList);
+    }
+  } catch {
+    // Keep local cache if offline or request fails
+  }
+
+  notifyWorkspaceTracker("updated notebooks");
+  renderNotebooksView(nextList);
+
   if (nbSelectEl) {
     nbSelectEl.value = name;
   }

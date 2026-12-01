@@ -251,9 +251,23 @@ export function handleWorkspaceAction(actionName, params = {}) {
   }
 }
 
+function loadUserNotebooksForAI(userId = getActiveWorkspaceUser()) {
+  const safeUser = sanitizeUserId(userId);
+  const cacheKey = `wolf_ai_notebooks_cache_wolf_workspace${safeUser}`;
+
+  try {
+    const raw = localStorage.getItem(cacheKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export function buildWorkspaceContextForAI(userId = getActiveWorkspaceUser()) {
   const safeUser = sanitizeUserId(userId);
   const userProjects = loadUserProjects(safeUser);
+  const userNotebooks = loadUserNotebooksForAI(safeUser);
 
   const summarizedProjects = userProjects.map((proj) => {
     const tasks = Array.isArray(proj.tasks)
@@ -310,10 +324,41 @@ export function buildWorkspaceContextForAI(userId = getActiveWorkspaceUser()) {
     };
   });
 
+  const summarizedNotebooks = userNotebooks.map((nb) => {
+    const items = Array.isArray(nb?.items)
+      ? nb.items.map((it) => ({
+          id: it.id,
+          title: it.title || "Untitled Note",
+          isLinkedChat: Boolean(it.isLinkedChat),
+          content: String(it.content || "").slice(0, 1500),
+        }))
+      : [];
+
+    const docs = Array.isArray(nb?.docs)
+      ? nb.docs.map((doc) => ({
+          id: doc.id,
+          name: doc.name,
+          type: doc.type || "unknown",
+          size: doc.size || 0,
+          uploadedAt: doc.uploadedAt || "",
+          textPreview: String(doc.textPreview || "").slice(0, 1500),
+        }))
+      : [];
+
+    return {
+      name: nb?.name || "Untitled Collection",
+      updated_at: nb?.updated_at || "",
+      items,
+      docs,
+    };
+  });
+
   return {
     app_id: "wolf_workspace",
     user_id: safeUser,
     project_count: summarizedProjects.length,
     projects: summarizedProjects,
+    notebook_count: summarizedNotebooks.length,
+    notebooks: summarizedNotebooks,
   };
 }
