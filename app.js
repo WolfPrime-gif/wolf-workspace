@@ -73,6 +73,7 @@ function saveProjectsToLocal() {
 
 // Load safely on boot
 let projects = loadProjectsFromLocal();
+window.projects = projects;
 let activeProjectId = null;
 
 // ========================================
@@ -236,11 +237,17 @@ async function syncProjectsFromCloud() {
             }));
 
             if (validatedProjects.length > 0) {
-                projects = validatedProjects;
-                saveProjectsToLocal();
-                if (typeof renderProjects === 'function') renderProjects();
-                if (typeof updateDashboardStats === 'function') updateDashboardStats();
-            }
+    projects = validatedProjects;
+    window.projects = projects;
+    saveProjectsToLocal();
+    if (typeof renderProjects === 'function') renderProjects();
+    if (typeof updateDashboardStats === 'function') updateDashboardStats();
+
+    if (typeof syncWorkspaceActivity === 'function') {
+        syncWorkspaceActivity("synced projects & tasks from cloud");
+    }
+}
+
         }
     } catch (error) {
         console.error("Cloud sync skipped:", error);
@@ -281,6 +288,11 @@ function sanitizeForFirestore(value, insideArray = false) {
 }
 async function saveProjects() {
     saveProjectsToLocal(); // Instant local save
+    window.projects = projects;
+
+    if (typeof syncWorkspaceActivity === "function") {
+        syncWorkspaceActivity("updated projects");
+    }
 
     const user = typeof auth !== 'undefined' ? auth.currentUser : null;
     if (!user) return true;
@@ -299,6 +311,7 @@ async function saveProjects() {
         return false;
     }
 }
+
 function getCurrentActiveProjectId() {
   if (activeProjectId) return activeProjectId;
   try {
@@ -556,9 +569,11 @@ projects.push(project);
         projects.pop();  
         return;  
     }  
+    syncWorkspaceActivity("updated projects");
 
     projectForm.reset();  
-    renderDashboard();  
+    renderDashboard(); 
+    sendTrackerHeartbeat();
     showToast("🐺 Project created successfully!");
     openProject(project.id);
 });
@@ -747,8 +762,8 @@ editProjectForm.addEventListener("submit", event => {
     if (editColor) project.color = editColor.value;
     if (editTags) project.tags = editTags.value.split(",").map(t => t.trim()).filter(Boolean);
    
-    if (!saveProjects()) { showToast("Failed to save changes.", false); return; }  
-
+    if (!saveProjects()) { showToast("Failed to save changes.", false); return; } 
+    syncWorkspaceActivity("updated projects");
     renderWorkspace();  
     renderDashboard();  
     closeModal();  
@@ -818,6 +833,7 @@ workspaceTaskForm.addEventListener("submit", event => {
         priority: taskPriority.value,
         dueDate: taskDueDate.value
     };
+    syncWorkspaceActivity("updated tasks");
 
     project.tasks.push(task);  
     saveProjects();  
@@ -843,6 +859,7 @@ function updateProjectProgress() {
 
     projectProgressText.textContent = `${percentage}%`;  
     projectProgressBar.value = percentage;  
+    syncWorkspaceActivity("updated tasks");
 }
 
 // Edit & Delete Task Modal Logic
@@ -941,6 +958,7 @@ confirmDeleteTask.addEventListener("click", () => {
     renderTasks();  
     updateProjectProgress();  
     renderDashboard();
+    sendTrackerHeartbeat();
     showToast("🗑️ Task moved to trash.");
 });
 
@@ -1918,8 +1936,7 @@ if (signupForm) {
 
         if (!nameEl || !emailEl || !passwordEl || !submitBtn) return;
 
-        const name = nameEl.value.trim();
-        const email = emailEl.value.trim();
+        const email = emailEl.value;
         const password = passwordEl.value;
 
         const originalText = submitBtn.innerHTML;
@@ -1931,13 +1948,10 @@ if (signupForm) {
         try {
             const userCredential = await auth.createUserWithEmailAndPassword(email, password);
             await userCredential.user.sendEmailVerification();
-
-            if (typeof notifyTrackerSignup === 'function') {
-                await notifyTrackerSignup({
-                    name: name || email.split("@")[0],
-                    email
-                });
-            }
+            await notifyTrackerSignup({
+  name: newName || newEmail.split("@")[0],
+  email: newEmail
+});
 
             if (displayUserEmail) displayUserEmail.textContent = email;
             if (signupView) signupView.classList.add('hidden');
@@ -1982,16 +1996,11 @@ const checkVerifyBtn = document.getElementById('checkVerificationBtn');
 if (checkVerifyBtn) {
     checkVerifyBtn.addEventListener('click', async () => {
         const user = auth.currentUser;
-        if (auth.currentUser.emailVerified) {
-    if (typeof notifyTrackerLogin === "function") {
-        await notifyTrackerLogin({
-            name: auth.currentUser.displayName || auth.currentUser.email.split("@")[0],
-            email: auth.currentUser.email
-        });
-    
-    alert('Email verified successfully! Welcome to Wolf Workspace.');
-    handleLogin(auth.currentUser.email);
-
+        if (user) {    
+            await user.reload(); 
+            if (auth.currentUser.emailVerified) {
+                alert('Email verified successfully! Welcome to Wolf Workspace.');
+                handleLogin(auth.currentUser.email);
             } else {
                 alert('Email is not verified yet. Please check your Gmail inbox/spam and tap the verification link first.');
             }
@@ -2126,6 +2135,7 @@ if (loginForm) {
             if (typeof loadProjectsFromLocal === 'function') {
                 projects = loadProjectsFromLocal();
             }
+            if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
             if (typeof loadTrash === 'function') {
                 loadTrash();
             }
@@ -2137,12 +2147,13 @@ if (loginForm) {
             }
 
             loginSuccessful = true;
-              if (typeof notifyTrackerLogin === "function") {
-                  await notifyTrackerLogin({
-                  name: user.displayName || user.email.split("@")[0],
-                  email: user.email
-                });
-              }
+            if (typeof notifyTrackerLogin === "function") {
+    await notifyTrackerLogin({
+        name: user.displayName || user.email.split("@")[0],
+        email: user.email
+    });
+}
+
             if (typeof handleLogin === 'function') {
                 await handleLogin(user.email);
             } else {
@@ -2161,8 +2172,6 @@ if (loginForm) {
         }
     });
 }
-
-
 
 // ========================================
 // 🐺 ROBUST LOGOUT HANDLER (NO BLANK PAGES)
@@ -4220,6 +4229,7 @@ window.addEventListener("wolf-workspace:tasks-updated", (event) => {
   if (typeof loadProjectsFromLocal === "function") {
     projects = loadProjectsFromLocal();
   }
+  if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
   const resolvedProjId = detail.projectId || getCurrentActiveProjectId();
   if (resolvedProjId && !activeProjectId) {
     activeProjectId = resolvedProjId;
@@ -4244,6 +4254,7 @@ window.addEventListener("wolf-workspace:notes-updated", (event) => {
   if (typeof loadProjectsFromLocal === "function") {
     projects = loadProjectsFromLocal();
   }
+  if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
   const resolvedProjId = detail.projectId || getCurrentActiveProjectId();
   if (resolvedProjId && !activeProjectId) {
     activeProjectId = resolvedProjId;
@@ -4398,6 +4409,7 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (typeof loadProjects === 'function') {
             loadProjects();
         }
+        if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
 
         if (typeof loadTrash === 'function') {
             loadTrash();
@@ -4449,6 +4461,7 @@ if (typeof auth !== 'undefined') {
             if (typeof loadTrash === 'function') {
                 loadTrash();
             }
+            if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
             if (typeof renderDashboard === 'function') renderDashboard();
             if (typeof updateTrashUI === 'function') updateTrashUI();
 

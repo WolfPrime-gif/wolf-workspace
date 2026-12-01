@@ -5,7 +5,6 @@ import {
   handleWorkspaceAction,
   buildWorkspaceContextForAI,
 } from "../wolf_workspace_bridge.js";
-
 const WOLF_API_BASE_URL =
   window.location.hostname === "127.0.0.1" ||
   window.location.hostname === "localhost"
@@ -55,10 +54,11 @@ const aiClient = new UniversalAIClient({
 });
 
 //LIBRARY API ROUTE CONNECTOR
-const LIBRARY_API_BASE =
-  (typeof aiClient !== "undefined" && aiClient.baseUrl
-    ? aiClient.baseUrl.replace(/\/+$/, "")
-    : WOLF_API_BASE_URL) + "/ai/library";
+//const LIBRARY_API_BASE =
+//  (typeof aiClient !== "undefined" && aiClient.baseUrl
+    //? aiClient.baseUrl.replace(/\/+$/, "")
+   // : WOLF_API_BASE_URL) + "/ai/library";
+//const SYNC_AI_LIBRARY = false;
 
 //EXTERNAL URLS CONTROLLER//
 const WOLF_URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"')\]\]]+)/gi;
@@ -110,6 +110,23 @@ function populateTextWithLinks(containerEl, rawText) {
     } else {
       containerEl.appendChild(document.createTextNode(part));
     }
+  }
+}
+
+//AI CHATS TRACKER COUNT AND NOTIFIER//
+function notifyChatTracker(label) {
+  try {
+    if (typeof window.syncWorkspaceActivity === "function") {
+      window.syncWorkspaceActivity(label);
+    } else if (
+      window.parent &&
+      window.parent !== window &&
+      typeof window.parent.syncWorkspaceActivity === "function"
+    ) {
+      window.parent.syncWorkspaceActivity(label);
+    }
+  } catch (err) {
+    console.warn("[WolfUI] Tracker notify skipped:", err);
   }
 }
 
@@ -1344,6 +1361,7 @@ if (attachDocBtn && docFileInput) {
       // 1. Save immediately to Library vault so it appears under Library with upload date
       for (const file of selected) {
         await recordChatUploadToFilesSection(file);
+        syncWorkspaceActivity("updated workspace notes/library");
       }
 
       // 2. Upload to backend for AI context without inserting status bubbles into #messages
@@ -1468,6 +1486,7 @@ formEl.addEventListener("submit", async (e) => {
     appendUniqueAiMessage(result.reply, result.actions, currentSessionAtSend);
     updateMetaLabel();
     syncConversationState();
+    syncWorkspaceActivity("started/updated an AI chat");
     
 try {
   await archivePendingFilesToLibrary();
@@ -1481,8 +1500,15 @@ try {
       { role: "user", content: prompt },
       { role: "assistant", content: result.reply },
     ]);
+    const turnsKey = `wolf_${activeUserId}_ai_turns`;
+const nextTurns = (Number(localStorage.getItem(turnsKey) || 0) || 0) + 1;
+localStorage.setItem(turnsKey, String(nextTurns));
+notifyChatTracker("updated AI chats");
+
 
     await refreshSessionsList({ forceNetwork: true, showSpinnerIfEmpty: false });
+    notifyChatTracker("updated AI chats");
+
   } catch (err) {
     console.error("[WolfUI] Submit error:", err);
     showError(err?.message || "Something went wrong while talking to the AI.");
@@ -1493,6 +1519,7 @@ try {
     setLoading(false);
     inputEl.focus();
   }
+  
 });
 let lastAppendedAiSignature = "";
 let lastAppendedAiAt = 0;
