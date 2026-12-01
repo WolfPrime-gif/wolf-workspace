@@ -19,6 +19,22 @@ function getCurrentUserId() {
   return getActiveWorkspaceUser();
 }
 
+function notifyWorkspaceTracker(label) {
+  try {
+    if (typeof window.syncWorkspaceActivity === "function") {
+      window.syncWorkspaceActivity(label);
+    } else if (
+      window.parent &&
+      window.parent !== window &&
+      typeof window.parent.syncWorkspaceActivity === "function"
+    ) {
+      window.parent.syncWorkspaceActivity(label);
+    }
+  } catch (err) {
+    console.warn("Tracker notify skipped:", err);
+  }
+}
+
 function getChatMetaKey() {
   return `wolf_ai_chat_meta__${APP_ID}__${getCurrentUserId()}`;
 }
@@ -28,6 +44,7 @@ function getMsgsCacheKey() {
 }
 
 function getNotebooksCacheKey() {
+  window.getNotebooksCacheKey = getNotebooksCacheKey;
   return `wolf_ai_notebooks_cache__${APP_ID}__${getCurrentUserId()}`;
 }
 
@@ -261,6 +278,7 @@ if (confirmDeleteBtn) {
     if (typeof action === "function") {
       await action();
     }
+    
   });
 }
 
@@ -496,6 +514,7 @@ function setUploadStatus(message) {
 
 if (nbUploadDocBtn && nbDocInput) {
   nbUploadDocBtn.addEventListener("click", () => nbDocInput.click());
+
 }
 
 if (nbDocInput) {
@@ -718,6 +737,8 @@ function createNotebookCollection(rawName) {
       docs: [],
     });
     writeJson(cacheKey, nextList);
+  notifyWorkspaceTracker("updated notebooks");
+
   }
 
   renderNotebooksView(readJson(cacheKey, []));
@@ -756,6 +777,7 @@ async function performDeleteNotebookCollection(nbName) {
     (n) => n && n.name !== nbName
   );
   writeJson(cacheKey, filtered);
+  notifyWorkspaceTracker("updated notebooks");
 
   // Also clear any chat tags pointing to this deleted notebook so it doesn't reappear
   const metaMap = readJson(chatMetaKey, {});
@@ -787,6 +809,7 @@ if (nbCreateCollectionBtn && nbNewCollectionInput) {
       createNotebookCollection(nbNewCollectionInput.value);
     }
   });
+  
 }
 
 async function loadNotebooksData() {
@@ -803,6 +826,8 @@ async function loadNotebooksData() {
     if (res.ok && data && data.ok && Array.isArray(data.notebooks)) {
       const merged = mergeNotebookEntries(data.notebooks);
       writeJson(cacheKey, merged);
+      notifyWorkspaceTracker("updated notebooks");
+
       renderNotebooksView(merged);
     }
   } catch {
@@ -867,7 +892,9 @@ if (addNoteForm) {
     if (nbTitleInput) nbTitleInput.value = "";
     if (nbContentInput) nbContentInput.value = "";
     renderNotebooksView(nextNotebooks);
+    notifyWorkspaceTracker("updated notebooks");
   });
+  
 }
 
 //CHANGE THEME WITH WORKSPACE//
