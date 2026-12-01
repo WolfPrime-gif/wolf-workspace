@@ -1361,7 +1361,7 @@ if (attachDocBtn && docFileInput) {
       // 1. Save immediately to Library vault so it appears under Library with upload date
       for (const file of selected) {
         await recordChatUploadToFilesSection(file);
-        syncWorkspaceActivity("updated workspace notes/library");
+        
       }
 
       // 2. Upload to backend for AI context without inserting status bubbles into #messages
@@ -1486,7 +1486,7 @@ formEl.addEventListener("submit", async (e) => {
     appendUniqueAiMessage(result.reply, result.actions, currentSessionAtSend);
     updateMetaLabel();
     syncConversationState();
-    syncWorkspaceActivity("started/updated an AI chat");
+  
     
 try {
   await archivePendingFilesToLibrary();
