@@ -73,7 +73,8 @@ class NotebookEntryRequest(BaseModel):
     user_id: str = Field(..., min_length=1)
     notebook: str = Field(..., min_length=1)
     title: str = ""
-    content: str = Field(..., min_length=1)
+    content: str = ""
+    doc: dict | None = None
 
 
 @app.get("/api/notebooks")
@@ -93,6 +94,7 @@ def add_notebook_entry_endpoint(req: NotebookEntryRequest) -> dict:
             notebook_name=req.notebook,
             title=req.title,
             content=req.content,
+            doc=req.doc,
         )
         return {"ok": True, "notebooks": notebooks}
     except ValueError as exc:
@@ -128,14 +130,27 @@ def delete_notebook_entry_endpoint(
     app_id: str = Query(..., min_length=1),
     user_id: str = Query(..., min_length=1),
     notebook: str = Query(..., min_length=1),
-    item_id: str = Query(..., min_length=1),
+    item_id: str | None = Query(default=None),
+    doc_id: str | None = Query(default=None),
+    delete_collection: bool = Query(default=False),
 ) -> dict:
+    clean_item_id = (item_id or "").strip() or None
+    clean_doc_id = (doc_id or "").strip() or None
+
+    if not delete_collection and not clean_item_id and not clean_doc_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide item_id, doc_id, or delete_collection=true.",
+        )
+
     try:
         notebooks = delete_notebook_entry(
             app_id=app_id,
             user_id=user_id,
             notebook_name=notebook,
-            item_id=item_id,
+            item_id=clean_item_id,
+            doc_id=clean_doc_id,
+            delete_collection=delete_collection,
         )
         return {"ok": True, "notebooks": notebooks}
     except ValueError as exc:

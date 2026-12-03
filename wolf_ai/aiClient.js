@@ -1,9 +1,10 @@
 export class UniversalAIClient {
   /**
    * @param {Object} config
-  
+
    * @param {Object} config
    * @param {string} [config.baseUrl="https://wolf-workspace-production.up.railway.app"] - e.g. "https://wolf-workspace-production.up.railway.app" or "http://127.0.0.1:8000[span_0](start_span)"[span_0](end_span)
+ 
 
    * @param {string} config.appId - e.g. "wolf_workspace" or "future_store"
    * @param {string} config.userId - Current authenticated user ID

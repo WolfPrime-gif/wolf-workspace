@@ -55,12 +55,12 @@ const aiClient = new UniversalAIClient({
 
 //LIBRARY API ROUTE CONNECTOR
 const LIBRARY_API_BASE =
- (typeof aiClient !== "undefined" && aiClient.baseUrl
+  (typeof aiClient !== "undefined" && aiClient.baseUrl
     ? aiClient.baseUrl.replace(/\/+$/, "")
     : WOLF_API_BASE_URL) + "/ai/library";
 const SYNC_AI_LIBRARY = false;
 
-//EXTERNAL URLS CONTROLLER
+//EXTERNAL URLS CONTROLLER//
 const WOLF_URL_SPLIT_REGEX = /(https?:\/\/[^\s<>"')\]\]]+)/gi;
 
 function healWrappedUrls(text) {
@@ -114,7 +114,7 @@ function populateTextWithLinks(containerEl, rawText) {
 }
 
 //AI CHATS TRACKER COUNT AND NOTIFIER//
-function notifyChatTracker(label) {
+function notifyChatTracker(label = "") {
   try {
     if (typeof window.syncWorkspaceActivity === "function") {
       window.syncWorkspaceActivity(label);
@@ -1361,7 +1361,7 @@ if (attachDocBtn && docFileInput) {
       // 1. Save immediately to Library vault so it appears under Library with upload date
       for (const file of selected) {
         await recordChatUploadToFilesSection(file);
-        
+      
       }
 
       // 2. Upload to backend for AI context without inserting status bubbles into #messages
@@ -1486,7 +1486,7 @@ formEl.addEventListener("submit", async (e) => {
     appendUniqueAiMessage(result.reply, result.actions, currentSessionAtSend);
     updateMetaLabel();
     syncConversationState();
-  
+    
     
 try {
   await archivePendingFilesToLibrary();

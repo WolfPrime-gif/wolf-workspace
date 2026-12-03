@@ -252,10 +252,25 @@ function getNotebookCountForTracker() {
   );
 }
 
-//AI CHATS RECORD COLLECTOR//
-function getChatCountForTracker() {
+//AI CHATS COUNTS TRACKER//
+function getChatCountForTracker(trackerUserId = "") {
+  const candidateUsers = new Set(
+    [
+      trackerUserId = "",
+      typeof getActiveWorkspaceUser === "function" ? getActiveWorkspaceUser() : "",
+      typeof activeUserId !== "undefined" ? activeUserId : "",
+    ]
+      .filter(Boolean)
+      .map((u) => String(u).trim().toLowerCase())
+  );
+
   let cumulativeTurns = 0;
   let sessionCount = 0;
+
+  for (const u of candidateUsers) {
+    const val = Number(localStorage.getItem(`wolf_${u}_ai_turns`) || 0) || 0;
+    cumulativeTurns = Math.max(cumulativeTurns, val);
+  }
 
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -264,8 +279,15 @@ function getChatCountForTracker() {
       const lower = k.toLowerCase();
 
       if (lower.includes("ai_turns") || lower.includes("chat_turns")) {
+        const matchesUser =
+          candidateUsers.size === 0 ||
+          Array.from(candidateUsers).some((u) => lower.includes(u));
+        if (!matchesUser) continue;
+
         const val = Number(localStorage.getItem(k) || 0);
-        if (!Number.isNaN(val)) cumulativeTurns = Math.max(cumulativeTurns, val);
+        if (!Number.isNaN(val)) {
+          cumulativeTurns = Math.max(cumulativeTurns, val);
+        }
       } else if (lower.includes("sessions") || lower.includes("chatmeta")) {
         const raw = localStorage.getItem(k);
         if (!raw) continue;
@@ -287,20 +309,20 @@ function getChatCountForTracker() {
 }
 
 function collectWorkspaceProgress() {
+  const { userId } =
+    typeof getWolfTrackerSession === "function" ? getWolfTrackerSession() : {};
+
   const projects = readCollectionFromKeyOrGlobal(
     typeof window.projects !== "undefined" ? window.projects : null,
     "projects"
   );
-  
+
   const notebooks = getNotebookCountForTracker();
   const library = readCollectionFromKeyOrGlobal(
     typeof window.libraryItems !== "undefined" ? window.libraryItems : null,
     "library"
   );
-  const chats = readCollectionFromKeyOrGlobal(
-    typeof window.chats !== "undefined" ? window.chats : null,
-    "chats"
-  );
+  const chats = getChatCountForTracker(userId);
   const { projectsCount, totalTasks, completedTasks } = readTaskStatsFromProjects();
 
   const score =
@@ -319,12 +341,13 @@ function collectWorkspaceProgress() {
     notebooks,
     library,
     chats,
-    progress
+    progress,
   };
 
   trackerLog("COLLECT_METRICS", metrics);
   return metrics;
 }
+
 
 async function sendTrackerHeartbeat(eventLabel = "") {
   const { userId, sessionId } = getWolfTrackerSession();

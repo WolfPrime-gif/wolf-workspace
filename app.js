@@ -2748,9 +2748,26 @@ const trashItemsList = $("#trashItemsList");
 
 let trashBin = JSON.parse(localStorage.getItem(getUserStorageKey("trash"))) || [];
 
-// Function to save trash bin locally with user-scoped key
+// Function to save trash bin locally with user-scoped key (quota-safe)
 function saveTrash() {
-    localStorage.setItem(getUserStorageKey("trash"), JSON.stringify(trashBin));
+    const key = getUserStorageKey("trash");
+    const workingList = [...trashBin];
+
+    while (workingList.length >= 0) {
+        try {
+            localStorage.setItem(key, JSON.stringify(workingList));
+            trashBin = workingList;
+            break;
+        } catch (err) {
+            if (workingList.length === 0) {
+                console.warn("[Trash] Could not write trash to localStorage:", err);
+                break;
+            }
+            // Remove oldest entry and retry if storage quota is exceeded
+            workingList.shift();
+        }
+    }
+
     updateTrashUI();
 }
 
@@ -2778,11 +2795,33 @@ function updateTrashUI() {
 }
 
 // Push deleted item into trash bin with parent project tracking
+function sanitizeTrashItemData(type, item) {
+    if (!item || typeof item !== "object") return item;
+    const copy = { ...item };
+
+    // Strip heavy file payloads so trash stays lightweight in localStorage
+    if (type === "file" || copy.dataUrl || copy.base64 || copy.fileData) {
+        delete copy.dataUrl;
+        delete copy.base64;
+        delete copy.fileData;
+        if (typeof copy.content === "string" && copy.content.length > 2000) {
+            copy.content = copy.content.slice(0, 2000) + "... [trimmed]";
+        }
+    }
+
+    if (typeof copy.content === "string" && copy.content.length > 10000) {
+        copy.content = copy.content.slice(0, 10000) + "... [trimmed]";
+    }
+
+    return copy;
+}
+
+// Push deleted item into trash bin with parent project tracking
 function moveItemToTrash(type, item, parentProjectId = null) {
     trashBin.push({
         trashId: Date.now().toString() + Math.random().toString(36).substring(2, 5),
         type: type, // "project", "task", "note", or "file"
-        data: item,
+        data: sanitizeTrashItemData(type, item),
         originalProjectId: parentProjectId || (typeof activeProjectId !== 'undefined' ? activeProjectId : null),
         deletedAt: new Date().toLocaleDateString()
     });

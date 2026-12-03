@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
@@ -290,22 +290,25 @@ def _safe_id(value: str) -> str:
 
 def _user_memory_path(app_id: str, user_id: str) -> str:
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    return str(MEMORY_DIR / f"{_safe_id(app_id)}__{_safe_id(user_id)}.json")
+    return os.path.join(MEMORY_DIR,   f"{_safe_id(app_id)}__{_safe_id(user_id)}.json")
 
 def _read_user_store(app_id: str, user_id: str) -> dict:
     path = _user_memory_path(app_id, user_id)
-    default_store = {"app_id": app_id, "user_id": user_id, "sessions": {}}
+    default_store = {"app_id": app_id, "user_id": user_id, "sessions": {}, "notebooks": {}}
     if not os.path.exists(path):
         return default_store
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
+        if isinstance(data, dict):
+            if not isinstance(data.get("sessions"), dict):
+                data["sessions"] = {}
+            if not isinstance(data.get("notebooks"), dict):
+                data["notebooks"] = {}
             return data
     except (json.JSONDecodeError, OSError):
         pass
     return default_store
-
 
 def _write_user_store(app_id: str, user_id: str, store: dict) -> None:
     path = _user_memory_path(app_id, user_id)
@@ -858,9 +861,14 @@ MAX_WORKSPACE_CHARS = 2500
 def _build_workspace_context(workspace_context: dict | None) -> str:
     if not isinstance(workspace_context, dict):
         return ""
+
     projects = workspace_context.get("projects")
-    if not isinstance(projects, list) or not projects:
-        return ""
+    if not isinstance(projects, list):
+        projects = []
+
+    library_items = workspace_context.get("library")
+    if not isinstance(library_items, list):
+        library_items = []
 
     active_proj_id = str(
         workspace_context.get("active_project_id")
@@ -870,6 +878,7 @@ def _build_workspace_context(workspace_context: dict | None) -> str:
 
     blocks: list[str] = []
     used = 0
+
     if active_proj_id:
         header_active = f"Active Project ID: {active_proj_id}\n\n"
         blocks.append(header_active)
@@ -929,9 +938,26 @@ def _build_workspace_context(workspace_context: dict | None) -> str:
         used += len(block_text)
         blocks.append(block_text)
 
+    if library_items:
+        lib_lines = ["Library Items:"]
+        for item in library_items[:15]:
+            if not isinstance(item, dict):
+                lib_lines.append(f"- {str(item)[:200]}")
+                continue
+            title = str(item.get("title") or item.get("name") or "Item").strip()
+            summary = str(
+                item.get("summary") or item.get("textPreview") or item.get("content") or ""
+            ).strip()[:250]
+            lib_lines.append(f"- {title}: {summary}" if summary else f"- {title}")
+
+        lib_text = "\n".join(lib_lines)
+        if used + len(lib_text) <= MAX_WORKSPACE_CHARS:
+            used += len(lib_text)
+            blocks.append(lib_text)
+
     if not blocks:
         return ""
-    return "Wolf Workspace Data (Projects, Tasks, Notes & Uploaded Files):\n" + "\n\n".join(blocks)
+    return "Wolf Workspace Data (Projects, Tasks, Notes, Files & Library):\n" + "\n\n".join(blocks)
 
 
 #NOTEBOOK AND CHAT MEMORY ACCESS
@@ -940,29 +966,67 @@ MAX_NOTEBOOK_CHARS = 2000
 
 
 def _normalize_notebooks(store: dict) -> dict:
+    if not isinstance(store, dict):
+        return {}
+
     raw_nb = store.get("notebooks")
-    notebooks: dict[str, dict] = raw_nb if isinstance(raw_nb, dict) else {}
+    if isinstance(raw_nb, dict):
+        notebooks: dict[str, dict] = raw_nb
+    else:
+        notebooks = {}
+        store["notebooks"] = notebooks
+
+    # Clean up any non-dict buckets if present
+    for nb_name in list(notebooks.keys()):
+        if not isinstance(notebooks[nb_name], dict):
+            notebooks[nb_name] = {
+                "name": str(nb_name),
+                "updated_at": _now_iso(),
+                "items": [],
+                "docs": [],
+            }
+        else:
+            notebooks[nb_name].setdefault("name", str(nb_name))
+            notebooks[nb_name].setdefault("updated_at", _now_iso())
+            if not isinstance(notebooks[nb_name].get("items"), list):
+                notebooks[nb_name]["items"] = []
+            if not isinstance(notebooks[nb_name].get("docs"), list):
+                notebooks[nb_name]["docs"] = []
 
     # Also ensure any notebook names referenced on sessions exist
-    for sid, entry in (store.get("sessions") or {}).items():
-        if not isinstance(entry, dict):
-            continue
-        nb_name = (entry.get("notebook") or "").strip()
-        if nb_name:
-            bucket = notebooks.setdefault(
-                nb_name,
-                {"name": nb_name, "updated_at": _now_iso(), "items": []},
-            )
-            items = bucket.setdefault("items", [])
-            ref_id = f"chat:{sid}"
-            if not any(it.get("ref_id") == ref_id for it in items):
-                items.append({
-                    "id": f"item_{sid}",
-                    "ref_id": ref_id,
-                    "title": entry.get("title") or sid,
-                    "content": f"Linked chat session ({sid}) with {len(entry.get('messages') or [])} messages.",
-                    "created_at": _now_iso(),
-                })
+    sessions = store.get("sessions")
+    if isinstance(sessions, dict):
+        for sid, entry in sessions.items():
+            if not isinstance(entry, dict):
+                continue
+            nb_name = str(entry.get("notebook") or "").strip()
+            if nb_name:
+                bucket = notebooks.setdefault(
+                    nb_name,
+                    {
+                        "name": nb_name,
+                        "updated_at": _now_iso(),
+                        "items": [],
+                        "docs": [],
+                    },
+                )
+                items = bucket.setdefault("items", [])
+                if not isinstance(items, list):
+                    items = []
+                    bucket["items"] = items
+
+                ref_id = f"chat:{sid}"
+                if not any(isinstance(it, dict) and it.get("ref_id") == ref_id for it in items):
+                    msgs = entry.get("messages")
+                    msg_count = len(msgs) if isinstance(msgs, list) else 0
+                    items.append({
+                        "id": f"item_{sid}",
+                        "ref_id": ref_id,
+                        "title": entry.get("title") or sid,
+                        "content": f"Linked chat session ({sid}) with {msg_count} messages.",
+                        "created_at": _now_iso(),
+                    })
+
     return notebooks
 
 
@@ -970,16 +1034,21 @@ def get_user_notebooks(app_id: str, user_id: str) -> list[dict]:
     store = _read_user_store(app_id, user_id)
     nb_map = _normalize_notebooks(store)
     result = []
+
     for name, data in nb_map.items():
+        if not isinstance(data, dict):
+            continue
         items = data.get("items") if isinstance(data.get("items"), list) else []
+        docs = data.get("docs") if isinstance(data.get("docs"), list) else []
         result.append({
-            "name": name,
+            "name": data.get("name") or name,
             "updated_at": data.get("updated_at") or _now_iso(),
             "items": items,
+            "docs": docs,
         })
+
     result.sort(key=lambda x: x["updated_at"], reverse=True)
     return result
-
 
 def add_notebook_entry(
     app_id: str,
@@ -987,29 +1056,54 @@ def add_notebook_entry(
     notebook_name: str,
     title: str,
     content: str,
+    doc: dict | None = None,
 ) -> list[dict]:
     clean_nb = (notebook_name or "").strip()
     if not clean_nb:
         raise ValueError("Notebook name is required.")
 
+    clean_title = (title or "Note").strip()
+    clean_content = (content or "").strip()
+
     store = _read_user_store(app_id, user_id)
     nb_map = _normalize_notebooks(store)
     bucket = nb_map.setdefault(
         clean_nb,
-        {"name": clean_nb, "updated_at": _now_iso(), "items": []},
+        {"name": clean_nb, "updated_at": _now_iso(), "items": [], "docs": []},
     )
-    items = bucket.setdefault("items", [])
-    items.insert(0, {
-        "id": f"note_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
-        "title": (title or "Note").strip(),
-        "content": (content or "").strip(),
-        "created_at": _now_iso(),
-    })
+    if not isinstance(bucket.get("items"), list):
+        bucket["items"] = []
+    if not isinstance(bucket.get("docs"), list):
+        bucket["docs"] = []
+
+    if clean_content or (title and title.strip()):
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        bucket["items"].insert(0, {
+            "id": f"note_{now_ms}",
+            "title": clean_title or "Note",
+            "content": clean_content,
+            "created_at": _now_iso(),
+        })
+
+    if isinstance(doc, dict) and str(doc.get("name") or "").strip():
+        docs_list = bucket["docs"]
+        doc_id = str(
+            doc.get("id")
+            or f"nbdoc_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        )
+        docs_list.insert(0, {
+            "id": doc_id,
+            "name": str(doc.get("name")).strip(),
+            "type": str(doc.get("type") or "application/octet-stream"),
+            "size": int(doc.get("size") or 0),
+            "textPreview": str(doc.get("textPreview") or "")[:25000],
+            "uploadedAt": str(doc.get("uploadedAt") or _now_iso()),
+        })
+
     bucket["updated_at"] = _now_iso()
     store["notebooks"] = nb_map
     _write_user_store(app_id, user_id, store)
     return get_user_notebooks(app_id, user_id)
-
 
 def _build_prior_chat_memory(store: dict, current_session_id: str) -> str:
     """Pulls recent context from prior chats/messages so Wolf AI remembers the user."""
@@ -1058,17 +1152,39 @@ def _build_notebooks_context(store: dict) -> str:
     total_chars = 0
 
     for nb_name, data in nb_map.items():
-        items = data.get("items") or []
-        item_lines = []
+        if not isinstance(data, dict):
+            continue
+        lines: list[str] = []
+
+        items = data.get("items") if isinstance(data.get("items"), list) else []
         for it in items[:15]:
+            if not isinstance(it, dict):
+                continue
             it_title = str(it.get("title") or "Entry").strip()
             it_body = str(it.get("content") or "").strip()
-            line = f"- {it_title}: {it_body}" if it_body else f"- {it_title}"
+            line = f"- [Note] {it_title}: {it_body}" if it_body else f"- [Note] {it_title}"
             if total_chars + len(line) > MAX_NOTEBOOK_CHARS:
                 break
             total_chars += len(line)
-            item_lines.append(line)
-        blocks.append(f"Notebook '{nb_name}':\n" + ("\n".join(item_lines) if item_lines else "(empty)"))
+            lines.append(line)
+
+        docs = data.get("docs") if isinstance(data.get("docs"), list) else []
+        for doc in docs[:10]:
+            if not isinstance(doc, dict):
+                continue
+            doc_name = str(doc.get("name") or "Document").strip()
+            preview = str(doc.get("textPreview") or "").strip()[:500]
+            line = (
+                f"- [Doc] {doc_name}: {preview}"
+                if preview
+                else f"- [Doc] {doc_name} ({doc.get('type') or 'file'})"
+            )
+            if total_chars + len(line) > MAX_NOTEBOOK_CHARS:
+                break
+            total_chars += len(line)
+            lines.append(line)
+
+        blocks.append(f"Notebook '{nb_name}':\n" + ("\n".join(lines) if lines else "(empty)"))
 
     return "Wolf Workspace Notebooks:\n" + "\n\n".join(blocks)
 
@@ -1105,22 +1221,56 @@ def update_notebook_entry(
     _write_user_store(app_id, user_id, store)
     return get_user_notebooks(app_id, user_id)
 
-
 def delete_notebook_entry(
     app_id: str,
     user_id: str,
     notebook_name: str,
-    item_id: str,
+    item_id: str | None = None,
+    doc_id: str | None = None,
+    delete_collection: bool = False,
 ) -> list[dict]:
     clean_nb = (notebook_name or "").strip()
+    if not clean_nb:
+        raise ValueError("Notebook name is required.")
+
     store = _read_user_store(app_id, user_id)
     nb_map = _normalize_notebooks(store)
+
+    if delete_collection:
+        if clean_nb in nb_map:
+            nb_map.pop(clean_nb, None)
+            store["notebooks"] = nb_map
+            _write_user_store(app_id, user_id, store)
+        return get_user_notebooks(app_id, user_id)
+
     bucket = nb_map.get(clean_nb)
     if not isinstance(bucket, dict):
         raise ValueError("Notebook not found.")
 
+    clean_doc_id = (doc_id or "").strip()
+    if clean_doc_id:
+        docs = bucket.get("docs") if isinstance(bucket.get("docs"), list) else []
+        new_docs = [
+            d for d in docs
+            if not (isinstance(d, dict) and str(d.get("id")) == clean_doc_id)
+        ]
+        if len(new_docs) == len(docs):
+            raise ValueError("Notebook document not found.")
+        bucket["docs"] = new_docs
+        bucket["updated_at"] = _now_iso()
+        store["notebooks"] = nb_map
+        _write_user_store(app_id, user_id, store)
+        return get_user_notebooks(app_id, user_id)
+
+    clean_item_id = (item_id or "").strip()
+    if not clean_item_id:
+        raise ValueError("item_id or doc_id is required.")
+
     items = bucket.get("items") if isinstance(bucket.get("items"), list) else []
-    new_items = [it for it in items if str(it.get("id")) != str(item_id)]
+    new_items = [
+        it for it in items
+        if not (isinstance(it, dict) and str(it.get("id")) == clean_item_id)
+    ]
     if len(new_items) == len(items):
         raise ValueError("Notebook item not found.")
 
@@ -1129,6 +1279,7 @@ def delete_notebook_entry(
     store["notebooks"] = nb_map
     _write_user_store(app_id, user_id, store)
     return get_user_notebooks(app_id, user_id)
+
 
 #FILES SAVES AND HANDLER
 class LibraryFileRecord(BaseModel):

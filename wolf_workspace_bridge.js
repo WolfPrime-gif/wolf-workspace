@@ -253,7 +253,7 @@ export function handleWorkspaceAction(actionName, params = {}) {
 
 function loadUserNotebooksForAI(userId = getActiveWorkspaceUser()) {
   const safeUser = sanitizeUserId(userId);
-  const cacheKey = `wolf_ai_notebooks_cache_wolf_workspace${safeUser}`;
+  const cacheKey = `wolf_ai_notebooks_cache__wolf_workspace__${safeUser}`;
 
   try {
     const raw = localStorage.getItem(cacheKey);

@@ -77,6 +77,22 @@ let latestNotebooks = [];
 let nbSearchQuery = "";
 let nbSelectedCollection = "all";
 
+//Notebook handle//
+const nbUploadStatusEl = document.getElementById("nb-upload-status");
+
+function setUploadStatus(message) {
+  if (!nbUploadStatusEl) return;
+  nbUploadStatusEl.textContent = message || "";
+  if (message) {
+    clearTimeout(setUploadStatus._timer);
+    setUploadStatus._timer = setTimeout(() => {
+      if (nbUploadStatusEl.textContent === message) {
+        nbUploadStatusEl.textContent = "";
+      }
+    }, 3000);
+  }
+}
+
 function readJson(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -164,15 +180,15 @@ function mergeNotebookEntries(apiNotebooks) {
     const apiNb = safeList.find((n) => n.name === name);
     const cachedNb = cachedByName.get(name);
 
-    const baseItems =
-      apiNb && Array.isArray(apiNb.items) && apiNb.items.length > 0
+       const baseItems =
+      apiNb && Array.isArray(apiNb.items)
         ? [...apiNb.items]
         : cachedNb && Array.isArray(cachedNb.items)
         ? [...cachedNb.items]
         : [];
 
     const docs =
-      apiNb && Array.isArray(apiNb.docs) && apiNb.docs.length > 0
+      apiNb && Array.isArray(apiNb.docs)
         ? [...apiNb.docs]
         : cachedNb && Array.isArray(cachedNb.docs)
         ? [...cachedNb.docs]
@@ -400,17 +416,44 @@ async function performDeleteNotebookItem(nbName, itemId) {
   renderNotebooksView(cached);
 }
 
-function deleteNotebookDoc(nbName, docId) {
+async function deleteNotebookDoc(nbName, docId) {
+  const userId = getCurrentUserId();
   const cacheKey = getNotebooksCacheKey();
-  const cached = readJson(cacheKey, []);
-  const nb = cached.find((n) => n.name === nbName);
-  if (nb && Array.isArray(nb.docs)) {
-    nb.docs = nb.docs.filter((d) => d.id !== docId);
-    writeJson(cacheKey, cached);
+  let nextList = null;
+
+  try {
+    const params = new URLSearchParams({
+      app_id: APP_ID,
+      user_id: userId,
+      notebook: nbName,
+      doc_id: docId,
+    });
+    const res = await fetch(`${BASE_URL}/api/notebooks?${params.toString()}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && data.ok && Array.isArray(data.notebooks)) {
+      nextList = mergeNotebookEntries(data.notebooks);
+      writeJson(cacheKey, nextList);
+    }
+  } catch {
+    // Offline fallback below
   }
+
+  if (!nextList) {
+    const cached = readJson(cacheKey, []);
+    const nb = cached.find((n) => n && n.name === nbName);
+    if (nb && Array.isArray(nb.docs)) {
+      nb.docs = nb.docs.filter((d) => d && d.id !== docId);
+    }
+    writeJson(cacheKey, cached);
+    nextList = cached;
+  }
+
   expandedItemIds.delete(docId);
-  renderNotebooksView(cached);
+  renderNotebooksView(nextList);
 }
+
 
 async function readUploadedDocument(file, notebookName) {
   const isTextOrCode =
@@ -451,9 +494,10 @@ async function handleNotebookFilesSelected(files) {
   const notebookName = nbSelectEl ? nbSelectEl.value : "";
   if (!notebookName || !files || files.length === 0) return;
 
+  const userId = getCurrentUserId();
   const cacheKey = getNotebooksCacheKey();
   const cached = readJson(cacheKey, []);
-  let targetNb = cached.find((n) => n.name === notebookName);
+  let targetNb = cached.find((n) => n && n.name === notebookName);
   if (!targetNb) {
     targetNb = {
       name: notebookName,
@@ -467,34 +511,56 @@ async function handleNotebookFilesSelected(files) {
     targetNb.docs = [];
   }
 
+  let latestServerNotebooks = null;
+
   for (const file of Array.from(files)) {
     const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
     if (!isPdf && !ACCEPTED_DOC_EXTENSIONS.test(file.name) && !file.type.startsWith("text/")) {
       continue;
     }
+
     const docRecord = await readUploadedDocument(file, notebookName);
     targetNb.docs.unshift(docRecord);
+
+    try {
+      const res = await fetch(`${BASE_URL}/api/notebooks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          app_id: APP_ID,
+          user_id: userId,
+          notebook: notebookName,
+          title: "",
+          content: "",
+          doc: {
+            id: docRecord.id,
+            name: docRecord.name,
+            type: docRecord.type,
+            size: docRecord.size,
+            textPreview: docRecord.textPreview,
+            uploadedAt: docRecord.uploadedAt,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok && Array.isArray(data.notebooks)) {
+        latestServerNotebooks = data.notebooks;
+      }
+    } catch {
+      // Keep local cache if offline
+    }
   }
 
   targetNb.updated_at = new Date().toISOString();
-  writeJson(cacheKey, cached);
+  const nextList = latestServerNotebooks
+    ? mergeNotebookEntries(latestServerNotebooks)
+    : cached;
+
+  writeJson(cacheKey, nextList);
   if (nbDocInput) nbDocInput.value = "";
-  renderNotebooksView(cached);
-  const nbUploadStatusEl = document.getElementById("nb-upload-status");
-
-function setUploadStatus(message) {
-  if (!nbUploadStatusEl) return;
-  nbUploadStatusEl.textContent = message || "";
-  if (message) {
-    clearTimeout(setUploadStatus._timer);
-    setUploadStatus._timer = setTimeout(() => {
-      if (nbUploadStatusEl.textContent === message) {
-        nbUploadStatusEl.textContent = "";
-      }
-    }, 3000);
-  }
-}
-
+  renderNotebooksView(nextList);
+  notifyWorkspaceTracker("updated notebooks");
+  setUploadStatus(`Uploaded file to "${notebookName}".`);
 }
 
 if (nbUploadDocBtn && nbDocInput) {
@@ -751,7 +817,6 @@ async function createNotebookCollection(rawName) {
     writeJson(cacheKey, nextList);
   }
 
-  // Persist collection on the backend so it survives page refreshes
   try {
     const res = await fetch(`${BASE_URL}/api/notebooks`, {
       method: "POST",
@@ -760,10 +825,8 @@ async function createNotebookCollection(rawName) {
         app_id: APP_ID,
         user_id: userId,
         notebook: name,
-        // Adjust or omit fields below if your backend requires a note or accepts an empty collection
         title: "",
         content: "",
-        create_collection_only: true,
       }),
     });
     const data = await res.json().catch(() => null);
@@ -784,9 +847,7 @@ async function createNotebookCollection(rawName) {
   if (nbNewCollectionInput) {
     nbNewCollectionInput.value = "";
   }
-  if (typeof setUploadStatus === "function") {
-    setUploadStatus(`Created collection "${name}".`);
-  }
+  setUploadStatus(`Created collection "${name}".`);
 }
 
 async function performDeleteNotebookCollection(nbName) {
@@ -794,28 +855,7 @@ async function performDeleteNotebookCollection(nbName) {
   const cacheKey = getNotebooksCacheKey();
   const chatMetaKey = getChatMetaKey();
 
-  try {
-    const params = new URLSearchParams({
-      app_id: APP_ID,
-      user_id: userId,
-      notebook: nbName,
-      delete_collection: "true",
-    });
-    await fetch(`${BASE_URL}/api/notebooks?${params.toString()}`, {
-      method: "DELETE",
-    });
-  } catch {
-    // Offline fallback below
-  }
-
-  const cached = readJson(cacheKey, []);
-  const filtered = (Array.isArray(cached) ? cached : []).filter(
-    (n) => n && n.name !== nbName
-  );
-  writeJson(cacheKey, filtered);
-  notifyWorkspaceTracker("updated notebooks");
-
-  // Also clear any chat tags pointing to this deleted notebook so it doesn't reappear
+  // 1. Clear chat metadata tags FIRST so collectNotebookNames doesn't resurrect it
   const metaMap = readJson(chatMetaKey, {});
   let metaChanged = false;
   for (const [sessionId, meta] of Object.entries(metaMap || {})) {
@@ -828,10 +868,37 @@ async function performDeleteNotebookCollection(nbName) {
     writeJson(chatMetaKey, metaMap);
   }
 
-  renderNotebooksView(filtered);
-  if (typeof setUploadStatus === "function") {
-    setUploadStatus(`Deleted collection "${nbName}".`);
+  // 2. Remove from local cache immediately
+  const cached = readJson(cacheKey, []);
+  const localFiltered = (Array.isArray(cached) ? cached : []).filter(
+    (n) => n && n.name !== nbName
+  );
+  writeJson(cacheKey, localFiltered);
+
+  // 3. Delete on backend
+  let nextList = localFiltered;
+  try {
+    const params = new URLSearchParams({
+      app_id: APP_ID,
+      user_id: userId,
+      notebook: nbName,
+      delete_collection: "true",
+    });
+    const res = await fetch(`${BASE_URL}/api/notebooks?${params.toString()}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && data.ok && Array.isArray(data.notebooks)) {
+      nextList = mergeNotebookEntries(data.notebooks);
+      writeJson(cacheKey, nextList);
+    }
+  } catch {
+    // Offline fallback uses localFiltered
   }
+
+  notifyWorkspaceTracker("updated notebooks");
+  renderNotebooksView(nextList);
+  setUploadStatus(`Deleted collection "${nbName}".`);
 }
 
 if (nbCreateCollectionBtn && nbNewCollectionInput) {
@@ -1056,87 +1123,6 @@ function applyNotebooksThemeFromWorkspace() {
 applyNotebooksThemeFromWorkspace();
 window.addEventListener("storage", applyNotebooksThemeFromWorkspace);
 window.addEventListener("focus", applyNotebooksThemeFromWorkspace);
-
-//NOTEBOOK SEARCH AND FILTER//
-function populateNotebookFilterOptions(notebooks = []) {
-  const selectEl = document.getElementById("notebook-filter-select");
-  if (!selectEl) return;
-
-  const previousValue = selectedNotebookFilter;
-  selectEl.innerHTML = `<option value="all">All Notebooks</option>`;
-
-  for (const nb of Array.isArray(notebooks) ? notebooks : []) {
-    if (!nb || !nb.name) continue;
-    const opt = document.createElement("option");
-    opt.value = nb.name;
-    opt.textContent = nb.name;
-    selectEl.appendChild(opt);
-  }
-
-  const hasPrev = Array.from(selectEl.options).some((o) => o.value === previousValue);
-  selectEl.value = hasPrev ? previousValue : "all";
-  selectedNotebookFilter = selectEl.value;
-}
-
-function filterNotebooksData(notebooks = []) {
-  const q = notebookSearchQuery.trim().toLowerCase();
-  const nbFilter = selectedNotebookFilter || "all";
-
-  return (Array.isArray(notebooks) ? notebooks : [])
-    .filter((nb) => {
-      if (!nb) return false;
-      if (nbFilter !== "all" && nb.name !== nbFilter) return false;
-      return true;
-    })
-    .map((nb) => {
-      const nbName = String(nb.name || "").toLowerCase();
-      const items = Array.isArray(nb.items) ? nb.items : [];
-
-      if (!q) {
-        return { ...nb, items };
-      }
-
-      // If the notebook's own name matches the query, keep its items;
-      // otherwise keep items whose title or content matches.
-      if (nbName.includes(q)) {
-        return { ...nb, items };
-      }
-
-      const matchingItems = items.filter((it) => {
-        const title = String((it && it.title) || "").toLowerCase();
-        const content = String((it && it.content) || "").toLowerCase();
-        return title.includes(q) || content.includes(q);
-      });
-
-      return { ...nb, items: matchingItems };
-    })
-    .filter((nb) => {
-      if (!q) return true;
-      const nbName = String(nb.name || "").toLowerCase();
-      return nbName.includes(q) || (Array.isArray(nb.items) && nb.items.length > 0);
-    });
-}
-
-function bindNotebookSearchAndFilter(onFilterChange) {
-  const searchEl = document.getElementById("notebook-search-input");
-  const selectEl = document.getElementById("notebook-filter-select");
-
-  if (searchEl && !searchEl.dataset.bound) {
-    searchEl.dataset.bound = "1";
-    searchEl.addEventListener("input", () => {
-      notebookSearchQuery = searchEl.value || "";
-      if (typeof onFilterChange === "function") onFilterChange();
-    });
-  }
-
-  if (selectEl && !selectEl.dataset.bound) {
-    selectEl.dataset.bound = "1";
-    selectEl.addEventListener("change", () => {
-      selectedNotebookFilter = selectEl.value || "all";
-      if (typeof onFilterChange === "function") onFilterChange();
-    });
-  }
-}
 
 function syncNotebookFilterDropdown(names) {
   const filterSelect = document.getElementById("nb-filter-select");
