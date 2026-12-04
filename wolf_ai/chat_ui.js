@@ -130,6 +130,7 @@ function notifyChatTracker(label = "") {
   }
 }
 
+
 const messagesEl = document.getElementById("messages");
 const formEl = document.getElementById("chat-form");
 const inputEl = document.getElementById("prompt-input");
@@ -1028,6 +1029,39 @@ function formatUploadDate(isoString) {
   });
 }
 
+//LIBRARY COUNTS TRACKER HELPERS//
+function getLibraryTrackerCounterKey(userId = "") {
+  const activeUser =
+    userId ||
+    (typeof getCurrentUserId === "function" ? getCurrentUserId() : "") ||
+    (typeof getActiveWorkspaceUser === "function" ? getActiveWorkspaceUser() : "guest");
+  const safeUser = String(activeUser || "guest").trim().toLowerCase();
+  return `wolf_${safeUser}_library_total`;
+}
+
+function recordLibraryUploadForTracker(entry, userId = "") {
+  if (!entry || !entry.id) return 0;
+
+  const key = getLibraryTrackerCounterKey(userId);
+  const currentCount = Number(localStorage.getItem(key) || 0) || 0;
+
+  // Seed baseline from existing vault length if this cumulative key hasn't been initialized yet
+  const existingVaultCount =
+    typeof readUploadedFilesVault === "function" ? readUploadedFilesVault().length : 0;
+  const baseline = currentCount > 0 ? currentCount : Math.max(0, existingVaultCount - 1);
+
+  const nextCount = baseline + 1;
+  localStorage.setItem(key, String(nextCount));
+
+  if (typeof notifyChatTracker === "function") {
+    notifyChatTracker("uploaded library file");
+  } else if (typeof sendTrackerHeartbeat === "function") {
+    sendTrackerHeartbeat("uploaded library file");
+  }
+
+  return nextCount;
+}
+
 async function recordChatUploadToFilesSection(file, sourceMeta = {}) {
   if (!file) return null;
 
@@ -1079,11 +1113,24 @@ async function recordChatUploadToFilesSection(file, sourceMeta = {}) {
   writeUploadedFilesVault(next);
   renderUploadedFilesList();
 
-  const backendPayload = sanitizeLibraryEntry(entry);
+      const backendPayload = sanitizeLibraryEntry(entry); 
   if (backendPayload) {
     await persistLibraryItemToBackend(backendPayload);
   }
+
+  incrementCumulativeLibraryCount(entry.id, 1);
+
+  if (typeof incrementLibraryTrackerCount === "function") {
+  incrementLibraryTrackerCount(1);
+}
+if (typeof notifyChatTracker === "function") {
+  notifyChatTracker("archived library file");
+} else if (typeof sendTrackerHeartbeat === "function") {
+  sendTrackerHeartbeat("archived library file");
+}
+
   return entry;
+
 }
 
 async function deleteUploadedFileEntry(fileId) {
@@ -1894,6 +1941,69 @@ function getLibraryUserId() {
     window.__WOLF_USER_ID__ ||
     "default"
   );
+}
+
+//LIBRARY COUNTS TRACKER//
+function getLibraryTrackerStoragePrefix(userId = "") {
+  const rawId =
+    userId ||
+    (typeof getLibraryUserId === "function" ? getLibraryUserId() : "") ||
+    (typeof getCurrentUserId === "function" ? getCurrentUserId() : "default");
+  const safeUser = String(rawId || "default").trim().toLowerCase();
+  return `wolf_${safeUser}_library`;
+}
+
+function getCumulativeLibraryCount(userId = "") {
+  const prefix = getLibraryTrackerStoragePrefix(userId);
+  const stored = Number(localStorage.getItem(`${prefix}_cumulative_count`) || 0) || 0;
+  return stored;
+}
+
+function incrementCumulativeLibraryCount(entryId, amount = 1, userId = "") {
+  const addNum = Math.max(0, Number(amount) || 0);
+  if (addNum === 0) return getCumulativeLibraryCount(userId);
+
+  const prefix = getLibraryTrackerStoragePrefix(userId);
+  const seenKey = `${prefix}_seen_ids`;
+  const countKey = `${prefix}_cumulative_count`;
+
+  let seenIds = [];
+  try {
+    const rawSeen = localStorage.getItem(seenKey);
+    const parsedSeen = rawSeen ? JSON.parse(rawSeen) : [];
+    if (Array.isArray(parsedSeen)) seenIds = parsedSeen;
+  } catch {
+    seenIds = [];
+  }
+
+  if (entryId && seenIds.includes(entryId)) {
+    return getCumulativeLibraryCount(userId);
+  }
+  getWolfTrackerSession().userId;
+
+  const currentCount = Number(localStorage.getItem(countKey) || 0) || 0;
+  const vaultLen =
+    typeof readUploadedFilesVault === "function" ? readUploadedFilesVault().length : 0;
+
+  // Seed baseline if this is the first time recording for this user
+  const baseCount =
+    currentCount > 0 ? currentCount : Math.max(0, vaultLen - addNum);
+
+  const nextCount = baseCount + addNum;
+  localStorage.setItem(countKey, String(nextCount));
+
+  if (entryId) {
+    seenIds.push(entryId);
+    // Keep last 500 IDs so localStorage stays compact
+    if (seenIds.length > 500) seenIds = seenIds.slice(-500);
+    try {
+      localStorage.setItem(seenKey, JSON.stringify(seenIds));
+    } catch {
+      // Ignore quota issues
+    }
+  }
+
+  return nextCount;
 }
 
 function sanitizeLibraryEntry(entry) {
