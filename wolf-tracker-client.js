@@ -318,6 +318,12 @@ function incrementLibraryTrackerCount(addedCount = 1, userId = "") {
   localStorage.setItem(key, String(next));
   return next;
 }
+function normalizeUserSlug(rawUser = "") {
+  return String(rawUser || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[@.]/g, "_");
+}
 
 function readCumulativeLibraryCountFromStorage(userId = "") {
   if (typeof getCumulativeLibraryCount === "function") {
@@ -325,22 +331,52 @@ function readCumulativeLibraryCountFromStorage(userId = "") {
     if (externalVal > 0) return externalVal;
   }
 
-  const safeUser = String(userId || "").trim().toLowerCase();
-  if (!safeUser) return 0;
-
-  // Check both the new cumulative key and any earlier library_total key
-  const keysToCheck = [
-    `wolf_${safeUser}_library_cumulative_count`,
-    `wolf_${safeUser}_library_total`,
-  ];
-
+  const rawLower = String(userId || "").trim().toLowerCase();
+  const slug = normalizeUserSlug(rawLower);
+  const prefix = rawLower ? rawLower.split("@")[0] : "";
   let best = 0;
-  for (const key of keysToCheck) {
-    const val = Number(localStorage.getItem(key) || 0) || 0;
-    if (!Number.isNaN(val)) {
-      best = Math.max(best, val);
+
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const lower = k.toLowerCase();
+
+      const isCumulativeKey =
+        lower.includes("library_total") || lower.includes("library_cumulative_count");
+      const isUploadedFilesKey = lower.startsWith("wolf_ai_uploaded_files__");
+
+      if (!isCumulativeKey && !isUploadedFilesKey) continue;
+
+      const matchesUser =
+        !slug ||
+        lower.includes(slug) ||
+        lower.includes(rawLower) ||
+        (prefix && lower.includes(prefix));
+
+      if (!matchesUser) continue;
+
+      const rawVal = localStorage.getItem(k);
+      if (!rawVal) continue;
+
+      if (isCumulativeKey) {
+        const val = Number(rawVal || 0);
+        if (!Number.isNaN(val)) best = Math.max(best, val);
+      } else if (isUploadedFilesKey) {
+        try {
+          const parsed = JSON.parse(rawVal);
+          if (Array.isArray(parsed)) {
+            best = Math.max(best, parsed.length);
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
     }
+  } catch {
+    // Ignore storage read errors
   }
+
   return best;
 }
 
@@ -350,7 +386,7 @@ function getLibraryCountForTracker(trackerUserId = "") {
     typeof getLibraryUserId === "function" ? getLibraryUserId() : "",
     typeof getCurrentUserId === "function" ? getCurrentUserId() : "",
     typeof getActiveWorkspaceUser === "function" ? getActiveWorkspaceUser() : "",
-    typeof activeUserId !== "undefined" ? activeUserId : "",
+    typeof window !== "undefined" && window.activeUserId ? window.activeUserId : "",
   ].filter(Boolean);
 
   let cumulativeCount = 0;
@@ -358,8 +394,6 @@ function getLibraryCountForTracker(trackerUserId = "") {
     cumulativeCount = Math.max(cumulativeCount, readCumulativeLibraryCountFromStorage(id));
   }
 
-  const vaultCount =
-    typeof readUploadedFilesVault === "function" ? readUploadedFilesVault().length : 0;
   const fallbackCount =
     typeof readCollectionFromKeyOrGlobal === "function"
       ? readCollectionFromKeyOrGlobal(
@@ -368,11 +402,22 @@ function getLibraryCountForTracker(trackerUserId = "") {
         )
       : 0;
 
-  const count = Math.max(cumulativeCount, vaultCount, fallbackCount);
+  const count = Math.max(cumulativeCount, fallbackCount);
+
+  // Persist the highest observed count to wolf_<user>_library_total so deletions never lower it
+  const primaryUser = normalizeUserSlug(candidates[0] || "");
+  if (primaryUser && count > 0) {
+    const totalKey = `wolf_${primaryUser}_library_total`;
+    const prevSaved = Number(localStorage.getItem(totalKey) || 0) || 0;
+    if (count > prevSaved) {
+      localStorage.setItem(totalKey, String(count));
+    }
+  }
+
   if (typeof trackerLog === "function") {
     trackerLog(
       "LIBRARY_COUNT",
-      JSON.stringify({ cumulativeCount, vaultCount, fallbackCount, count })
+      JSON.stringify({ cumulativeCount, fallbackCount, count })
     );
   }
   return count;

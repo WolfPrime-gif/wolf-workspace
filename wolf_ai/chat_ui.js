@@ -1121,8 +1121,10 @@ async function recordChatUploadToFilesSection(file, sourceMeta = {}) {
   incrementCumulativeLibraryCount(entry.id, 1);
 
   if (typeof incrementLibraryTrackerCount === "function") {
-  incrementLibraryTrackerCount(1);
+  const newLibTotal = incrementLibraryTrackerCount(1);
+  console.log("[WOLF LIBRARY TRACKER] Incremented total to:", newLibTotal);
 }
+
 if (typeof notifyChatTracker === "function") {
   notifyChatTracker("archived library file");
 } else if (typeof sendTrackerHeartbeat === "function") {
