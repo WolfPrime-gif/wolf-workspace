@@ -2080,97 +2080,107 @@ function formatFirebaseLoginError(err) {
             return 'Unable to sign in right now. Please try again.';
     }
 }
-
 if (loginForm) {
-    loginForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        hideLoginFeedback(loginForm);
+  loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideLoginFeedback(loginForm);
 
-        const email = document.getElementById('loginEmail')?.value?.trim() || '';
-        const password = document.getElementById('loginPassword')?.value || '';
+    const email = document.getElementById("loginEmail")?.value?.trim() || "";
+    const password = document.getElementById("loginPassword")?.value || "";
 
-        if (!email || !password) {
-            showLoginFeedback(loginForm, 'Please enter both your email and password.');
-            return;
-        }
+    if (!email || !password) {
+      showLoginFeedback(loginForm, "Please enter both your email and password.");
+      return;
+    }
 
-        const submitBtn =
-            loginForm.querySelector('button[type="submit"]') ||
-            loginForm.querySelector('.btn-primary');
+    const submitBtn =
+      loginForm.querySelector('button[type="submit"]') ||
+      loginForm.querySelector(".btn-primary");
 
-        const originalButtonText = submitBtn ? submitBtn.innerHTML : 'Initialize Session';
-        let loginSuccessful = false;
+    const originalButtonText = submitBtn ? submitBtn.innerHTML : "Initialize Session";
+    let loginSuccessful = false;
 
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.style.opacity = '0.7';
-            submitBtn.style.cursor = 'not-allowed';
-            submitBtn.innerHTML = '⏳ Authenticating...';
-        }
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.style.opacity = "0.7";
+      submitBtn.style.cursor = "not-allowed";
+      submitBtn.innerHTML = "⏳ Authenticating...";
+    }
 
-        try {
-            // 1. Authenticate with Firebase
-            const userCredential = await auth.signInWithEmailAndPassword(email, password);
-            const user = userCredential.user;
+    try {
+      // 1. Authenticate with Firebase
+      const userCredential = await auth.signInWithEmailAndPassword(email, password);
+      const user = userCredential.user;
 
-            // 2. Check email verification
-            if (!user.emailVerified) {
-                await auth.signOut();
-                showLoginFeedback(
-                    loginForm,
-                    'Please verify your email address using the link sent to your inbox before logging in.',
-                    'info'
-                );
-                return;
-            }
+      // 2. Check email verification
+      if (!user.emailVerified) {
+        await auth.signOut();
+        showLoginFeedback(
+          loginForm,
+          "Please verify your email address using the link sent to your inbox before logging in.",
+          "info"
+        );
+        return;
+      }
 
-            // 3. Success feedback
-            if (submitBtn) {
-                submitBtn.innerHTML = '🐺 Welcome back!';
-            }
+      // 3. Check tracker status (blocks suspended users before loading workspace)
+      if (typeof notifyTrackerLogin === "function") {
+        await notifyTrackerLogin({
+          name: user.displayName || user.email.split("@")[0],
+          email: user.email,
+        });
+      }
 
-            // 4. Secure pre-load & session sync
-            localStorage.setItem('wolf_current_user', user.email);
+      // 4. Clear logout flag & show welcome feedback only after all checks pass
+      sessionStorage.removeItem("wolf_logged_out");
+      if (submitBtn) {
+        submitBtn.innerHTML = "🐺 Welcome back!";
+      }
 
-            if (typeof loadProjectsFromLocal === 'function') {
-                projects = loadProjectsFromLocal();
-            }
-            if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
-            if (typeof loadTrash === 'function') {
-                loadTrash();
-            }
-            if (typeof renderDashboard === 'function') {
-                renderDashboard();
-            }
-            if (typeof updateTrashUI === 'function') {
-                updateTrashUI();
-            }
+      // 5. Secure pre-load & session sync
+      localStorage.setItem("wolf_current_user", user.email);
 
-            loginSuccessful = true;
-            if (typeof notifyTrackerLogin === "function") {
-    await notifyTrackerLogin({
-        name: user.displayName || user.email.split("@")[0],
-        email: user.email
-    });
-}
+      if (typeof loadProjectsFromLocal === "function") {
+        projects = loadProjectsFromLocal();
+      }
+      if (typeof loadTrash === "function") {
+        loadTrash();
+      }
+      if (typeof renderDashboard === "function") {
+        renderDashboard();
+      }
+      if (typeof updateTrashUI === "function") {
+        updateTrashUI();
+      }
 
-            if (typeof handleLogin === 'function') {
-                await handleLogin(user.email);
-            } else {
-                showOnlyMainView('dashboardView');
-            }
-        } catch (err) {
-            console.error('Firebase Login Error:', err);
-            showLoginFeedback(loginForm, formatFirebaseLoginError(err), 'error');
-        } finally {
-            if (!loginSuccessful && submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.style.opacity = '1';
-                submitBtn.style.cursor = 'pointer';
-                submitBtn.innerHTML = originalButtonText;
-            }
-        }
-    });
+      loginSuccessful = true;
+
+      if (typeof handleLogin === "function") {
+        await handleLogin(user.email);
+      } else {
+        showOnlyMainView("dashboardView");
+      }
+    } catch (err) {
+      console.error("Login Error:", err);
+      // Ensure Firebase doesn't stay signed in if tracker rejected (e.g., suspended)
+      try {
+        if (auth.currentUser) await auth.signOut();
+      } catch (_) {}
+
+      const msg =
+        err?.message && err.message.toLowerCase().includes("suspended")
+          ? err.message
+          : formatFirebaseLoginError(err);
+      showLoginFeedback(loginForm, msg, "error");
+    } finally {
+      if (!loginSuccessful && submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.style.opacity = "1";
+        submitBtn.style.cursor = "pointer";
+        submitBtn.innerHTML = originalButtonText;
+      }
+    }
+  });
 }
 
 // ========================================
@@ -2220,6 +2230,7 @@ async function handleLogout() {
         }
         
         console.log("🐺 Logout complete. Login view restored.");
+        window.handleLogout = handleLogout;
     } catch (err) {
         console.error("❌ Logout error:", err);
         window.location.reload(); // Hard fallback if anything fails
@@ -4477,6 +4488,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (loader) loader.remove();
+});
+auth.onAuthStateChanged(async (user) => {
+  if (sessionStorage.getItem("wolf_logged_out") === "true") {
+    return;
+  }
+  // ... rest of your existing auto-login logic
 });
 
 // GUARDED FIREBASE AUTH MONITOR

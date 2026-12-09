@@ -531,13 +531,31 @@ function showForcedLogoutNotice(message) {
 async function forceSignOutLocalUser(message = "Your session was ended by an administrator.") {
   stopTrackerHeartbeat();
   clearWolfTrackerSession();
-  localStorage.removeItem("wolf_current_user");
 
   try {
-    if (typeof auth !== "undefined" && auth && typeof auth.signOut === "function") {
-      await auth.signOut();
-    }
+    localStorage.removeItem("wolf_current_user");
+    localStorage.removeItem("wolf_tracker_quotas");
+    sessionStorage.setItem("wolf_logged_out", "true");
   } catch (_) {}
+
+  if (typeof window.handleLogout === "function") {
+    await window.handleLogout();
+  } else if (typeof handleLogout === "function") {
+    await handleLogout();
+  } else {
+    const logoutBtn = document.getElementById("logoutBtn");
+    if (logoutBtn) {
+      logoutBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    } else {
+      try {
+        if (typeof auth !== "undefined" && auth && typeof auth.signOut === "function") {
+          await auth.signOut();
+        }
+      } catch (_) {}
+      showForcedLogoutNotice(message);
+    }
+    return;
+  }
 
   showForcedLogoutNotice(message);
 }
@@ -606,3 +624,47 @@ function stopTrackerHeartbeat() {
     WOLF_TRACKER_CLIENT._timer = null;
   }
 }
+
+//QUOTAS CONTROLLER//
+const QUOTA_STORAGE_KEY = "wolf_tracker_quotas";
+
+function saveWolfTrackerQuotas(quotas) {
+  try {
+    if (quotas && typeof quotas === "object") {
+      localStorage.setItem(QUOTA_STORAGE_KEY, JSON.stringify(quotas));
+    }
+  } catch (_) {}
+}
+
+function getWolfTrackerQuotas() {
+  try {
+    const raw = localStorage.getItem(QUOTA_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : { max_chats: null, max_library: null };
+  } catch (_) {
+    return { max_chats: null, max_library: null };
+  }
+}
+
+function checkWolfQuota(kind, nextCount) {
+  const quotas = getWolfTrackerQuotas();
+  if (kind === "chats" && typeof quotas.max_chats === "number" && quotas.max_chats > 0) {
+    if (nextCount > quotas.max_chats) {
+      return {
+        allowed: false,
+        message: `AI chat quota reached (${quotas.max_chats} max). Contact an administrator to increase your limit.`,
+      };
+    }
+  }
+  if (kind === "library" && typeof quotas.max_library === "number" && quotas.max_library > 0) {
+    if (nextCount > quotas.max_library) {
+      return {
+        allowed: false,
+        message: `Library upload quota reached (${quotas.max_library} max). Contact an administrator to increase your limit.`,
+      };
+    }
+  }
+  return { allowed: true, message: "" };
+}
+
+window.checkWolfQuota = checkWolfQuota;
+window.getWolfTrackerQuotas = getWolfTrackerQuotas;
