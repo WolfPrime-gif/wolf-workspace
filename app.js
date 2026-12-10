@@ -12,8 +12,11 @@ import {
 
 const $ = (selector) => document.querySelector(selector);
 
-let projects = [];
+var projects = Array.isArray(window.projects) ? window.projects : [];
 window.projects = projects;
+
+var activeProjectId = typeof window.activeProjectId !== "undefined" ? window.activeProjectId : null;
+window.activeProjectId = activeProjectId;
 
 
 // ========================================
@@ -596,6 +599,7 @@ projects.push(project);
 
 function showDashboard() {
     activeProjectId = null;
+window.activeProjectId = activeProjectId;
     
     const projectWorkspace = document.getElementById('projectWorkspace');
     const dashboardView = document.getElementById('dashboardView');
@@ -613,7 +617,9 @@ function showDashboard() {
 
 function openProject(projectId) {
     activeProjectId = projectId;
+window.activeProjectId = activeProjectId;
     const project = getActiveProject();
+    
     if (!project) {
         console.warn("⚠️ Project not found for ID:", projectId);
         showDashboard();
@@ -2187,6 +2193,9 @@ if (submitBtn) {
 
 if (typeof loadProjectsFromLocal === "function") {
     const loaded = loadProjectsFromLocal();
+projects = Array.isArray(loaded) ? loaded : [];
+window.projects = projects;
+
     if (typeof projects !== "undefined") projects = loaded;
     window.projects = loaded;
 }
