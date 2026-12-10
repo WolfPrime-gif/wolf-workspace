@@ -37,11 +37,11 @@ function clearWolfTrackerSession() {
 }
 
 function makeTrackerUserId(identifier) {
-  return String(identifier || "guest")
+  return String(identifier || "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "_")
-    .slice(0, 60) || "guest";
+    .slice(0, 60) || "";
 }
 // ==========================================
 // 📊 WORKSPACE PROJECTS, TASKS & PROGRESS SYNC
@@ -257,17 +257,21 @@ function getChatCountForTracker() {
   let cumulativeTurns = 0;
   let sessionCount = 0;
   const resolvedUserId =
-  (typeof activeUserId !== "undefined" && activeUserId) ||
-  (typeof window !== "undefined" && window.activeUserId) ||
-  (typeof getActiveWorkspaceUser === "function" && getActiveWorkspaceUser()) ||
-  (typeof getCurrentUserId === "function" && getCurrentUserId()) ||
-  (typeof getWolfTrackerSession === "function" && getWolfTrackerSession().userId) ||
-  "guest";
+    (typeof activeUserId !== "undefined" && activeUserId) ||
+    (typeof window !== "undefined" && window.activeUserId) ||
+    (typeof getActiveWorkspaceUser === "function" && getActiveWorkspaceUser()) ||
+    (typeof getCurrentUserId === "function" && getCurrentUserId()) ||
+    (typeof getWolfTrackerSession === "function" && getWolfTrackerSession().userId) ||
+    "";
 
-const turnsKey = `wolf_${String(resolvedUserId).trim().toLowerCase()}_ai_turns`;
-
-const aiTurnsCount = Number(localStorage.getItem(turnsKey) || 0) || 0;
-
+  if (resolvedUserId) {
+    const safeUser = String(resolvedUserId).trim().toLowerCase();
+    const turnsKey = `wolf_${safeUser}_ai_turns`;
+    const aiTurnsCount = Number(localStorage.getItem(turnsKey) || 0) || 0;
+    if (!Number.isNaN(aiTurnsCount)) {
+      cumulativeTurns = Math.max(cumulativeTurns, aiTurnsCount);
+    }
+  }
 
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -305,19 +309,22 @@ function getLibraryTrackerTotalKey(userId = "") {
     (typeof getWolfTrackerSession === "function" && getWolfTrackerSession().userId) ||
     (typeof getLibraryUserId === "function" ? getLibraryUserId() : "") ||
     (typeof getCurrentUserId === "function" ? getCurrentUserId() : "") ||
-    (typeof getActiveWorkspaceUser === "function" ? getActiveWorkspaceUser() : "guest");
-  const safeUser = String(activeUser || "guest").trim().toLowerCase();
+    (typeof getActiveWorkspaceUser === "function" ? getActiveWorkspaceUser() : "");
+  const safeUser = String(activeUser || "").trim().toLowerCase();
+  if (!safeUser) return "";
   return `wolf_${safeUser}_library_total`;
 }
 
 function incrementLibraryTrackerCount(addedCount = 1, userId = "") {
   const addNum = Math.max(0, Number(addedCount) || 0);
   const key = getLibraryTrackerTotalKey(userId);
+  if (!key) return 0;
   const current = Number(localStorage.getItem(key) || 0) || 0;
   const next = current + addNum;
   localStorage.setItem(key, String(next));
   return next;
 }
+
 function normalizeUserSlug(rawUser = "") {
   return String(rawUser || "")
     .trim()
@@ -469,10 +476,13 @@ function collectWorkspaceProgress() {
 
 async function sendTrackerHeartbeat(eventLabel = "") {
   const { userId, sessionId } = getWolfTrackerSession();
-  if (!userId) {
-    trackerWarn("HEARTBEAT_SKIP", "Missing wolf_tracker_user_id in localStorage");
+  if (!userId || !sessionId) {
+    trackerWarn("HEARTBEAT_SKIP", "Missing wolf_tracker_user_id or wolf_tracker_session_id");
     return;
   }
+
+  const sentUserId = userId;
+  const sentSessionId = sessionId;
 
   const metrics = collectWorkspaceProgress();
   trackerLog("COLLECT_METRICS", JSON.stringify(metrics));
@@ -482,8 +492,8 @@ async function sendTrackerHeartbeat(eventLabel = "") {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        user_id: userId,
-        session_id: sessionId,
+        user_id: sentUserId,
+        session_id: sentSessionId,
         event_label: eventLabel,
         ...metrics
       })
@@ -495,7 +505,22 @@ async function sendTrackerHeartbeat(eventLabel = "") {
     const data = await res.json();
     trackerLog("HEARTBEAT_RESPONSE", data);
 
+    const currentSession = getWolfTrackerSession();
+    const isStaleHeartbeat =
+      currentSession.userId !== sentUserId ||
+      (sentSessionId && currentSession.sessionId && currentSession.sessionId !== sentSessionId);
+
+    if (isStaleHeartbeat) {
+      console.warn("[WOLF-AUTH] Ignoring stale heartbeat response:", {
+        sentSessionId,
+        currentSessionId: currentSession.sessionId,
+        data
+      });
+      return;
+    }
+
     if (data.allowed === false) {
+      console.warn("[WOLF-AUTH] Heartbeat rejected session (allowed: false):", data);
       const msg =
         data.reason === "suspended"
           ? "Your account has been suspended by an administrator."
@@ -523,12 +548,15 @@ function showForcedLogoutNotice(message) {
   if (loginForm && typeof showLoginFeedback === "function") {
     showLoginFeedback(loginForm, message, "error");
   }
-  if (typeof showOnlyMainView === "function") {
+  if (typeof forceShowLoginScreen === "function") {
+    forceShowLoginScreen();
+  } else if (typeof showOnlyMainView === "function") {
     showOnlyMainView("loginView");
   }
 }
 
 async function forceSignOutLocalUser(message = "Your session was ended by an administrator.") {
+  console.warn("[WOLF-AUTH] forceSignOutLocalUser invoked:", message, new Error().stack);
   stopTrackerHeartbeat();
   clearWolfTrackerSession();
 
@@ -549,18 +577,12 @@ async function forceSignOutLocalUser(message = "Your session was ended by an adm
     }
   } catch (_) {}
 
-  if (typeof handleLogout === "function") {
-    try {
-      await handleLogout();
-    } catch (_) {}
-  }
-
   showForcedLogoutNotice(message);
 }
 
-
 async function notifyTrackerSignup({ name, email }) {
   const userId = makeTrackerUserId(email || name);
+  if (!userId) return;
   try {
     const res = await fetch(`${WOLF_TRACKER_CLIENT.API_BASE_URL}/api/tracker/signup`, {
       method: "POST",
@@ -581,7 +603,11 @@ async function notifyTrackerSignup({ name, email }) {
 }
 
 async function notifyTrackerLogin({ name, email }) {
+  stopTrackerHeartbeat();
   const userId = makeTrackerUserId(email || name);
+  if (!userId) {
+    throw new Error("Missing verified user email for tracker login.");
+  }
   const res = await fetch(`${WOLF_TRACKER_CLIENT.API_BASE_URL}/api/tracker/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -606,7 +632,6 @@ async function notifyTrackerLogin({ name, email }) {
   startTrackerHeartbeat();
   return data;
 }
-
 
 function startTrackerHeartbeat() {
   stopTrackerHeartbeat();

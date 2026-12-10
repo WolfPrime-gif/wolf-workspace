@@ -12,69 +12,81 @@ import {
 
 const $ = (selector) => document.querySelector(selector);
 
+let projects = [];
+window.projects = projects;
+
+
 // ========================================
 // 🐺 BULLETPROOF USER-SCOPED STORAGE KEY GENERATOR
 // ========================================
+//CONTROLLER TO HELP THE AUTH NEVER FALL BACK TO DEFAULT EMAIL//
+function getVerifiedWorkspaceEmail() {
+    if (sessionStorage.getItem("wolf_logged_out") === "true") {
+        return "";
+    }
+    const fbUser = typeof auth !== "undefined" && auth ? auth.currentUser : null;
+    const rawCached = (localStorage.getItem("wolf_current_user") || "").trim();
 
-function getUserStorageKey(baseKey) {
-    let email = "guest";
-    
-    // Check localStorage first
-    let currentUser = localStorage.getItem('wolf_current_user');
-    
-    if (currentUser) {
+    let cachedEmail = rawCached;
+    if (rawCached.startsWith("{")) {
         try {
-            if (currentUser.startsWith('{')) {
-                const parsed = JSON.parse(currentUser);
-                email = parsed.email || parsed.userEmail || "guest";
-            } else {
-                email = currentUser;
-            }
-        } catch (e) {
-            email = currentUser;
+            const parsed = JSON.parse(rawCached);
+            cachedEmail = (parsed.email || parsed.userEmail || "").trim();
+        } catch (_) {
+            cachedEmail = "";
         }
-    } else if (typeof auth !== 'undefined' && auth.currentUser && auth.currentUser.email) {
-        // Fallback directly to Firebase active auth session if localStorage is lagging
-        email = auth.currentUser.email;
     }
 
-    const safeIdentifier = email.trim().toLowerCase().replace(/[@.]/g, '_');
+    if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
+        return "";
+    }
+    if (cachedEmail && cachedEmail.toLowerCase() !== fbUser.email.toLowerCase()) {
+        return "";
+    }
+    return fbUser.email.trim();
+}
+
+function getUserStorageKey(baseKey) {
+    const verifiedEmail =
+        typeof getVerifiedWorkspaceEmail === "function" ? getVerifiedWorkspaceEmail() : "";
+
+    if (!verifiedEmail) {
+        return `wolf_unauthenticated_${baseKey}`;
+    }
+
+    const safeIdentifier = verifiedEmail.trim().toLowerCase().replace(/[@.]/g, "_");
     return `wolf_${safeIdentifier}_${baseKey}`;
 }
+
+window.getUserStorageKey = getUserStorageKey;
 
 // ========================================
 // 🐺 SAFE LOCAL LOADER (NO PHANTOM DEFAULT PROJECTS)
 // ========================================
 function loadProjectsFromLocal() {
+    if (!getVerifiedWorkspaceEmail()) return [];
     try {
-        const STORAGE_KEY = getUserStorageKey('projects');
+        const STORAGE_KEY = getUserStorageKey("projects");
         const saved = localStorage.getItem(STORAGE_KEY);
-        
-        // If nothing is explicitly saved in THIS user's storage, return an empty array [] 
-        // DO NOT return a hardcoded demo project template here!
-        if (!saved) return [];  
-        
-        const parsed = JSON.parse(saved);  
+        if (!saved) return [];
+        const parsed = JSON.parse(saved);
         return Array.isArray(parsed) ? parsed : [];
     } catch (error) {
         console.error("Local storage error:", error);
         return [];
     }
 }
-// 4. Synchronous local saver utilizing user-specific storage key
+
 function saveProjectsToLocal() {
+    if (!getVerifiedWorkspaceEmail()) return;
     try {
-        const STORAGE_KEY = getUserStorageKey('projects');
+        const STORAGE_KEY = getUserStorageKey("projects");
         localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
     } catch (error) {
         console.error("Local storage error:", error);
     }
 }
 
-// Load safely on boot
-let projects = loadProjectsFromLocal();
-window.projects = projects;
-let activeProjectId = null;
 
 // ========================================
 // THEME CUSTOMIZER SYSTEM
@@ -1903,31 +1915,45 @@ document.addEventListener('DOMContentLoaded', () => {
     // 2. Password Visibility Toggles
     setupPasswordToggles();
 
-const verifiedEmail = getVerifiedWorkspaceEmail();
-if (!verifiedEmail) {
-  return;
-}
+
 
  // Helper: Set user session and render dashboard (fixes blank screen)
 function handleLogin(email) {
-    // Use the 'email' parameter correctly
-    const currentUserData = { email: email }; 
-    localStorage.setItem('wolf_current_user', JSON.stringify(currentUserData));
+    const cleanEmail = String(email || "").trim();
+    const verifiedEmail = getVerifiedWorkspaceEmail();
+    console.log("[WOLF-AUTH] handleLogin called:", {
+        passedEmail: cleanEmail,
+        verifiedEmail,
+        loggedOutFlag: sessionStorage.getItem("wolf_logged_out"),
+        fbEmail: typeof auth !== "undefined" && auth.currentUser ? auth.currentUser.email : null,
+        fbVerified: typeof auth !== "undefined" && auth.currentUser ? auth.currentUser.emailVerified : null,
+    });
 
-    // Hide auth views / show app
-    const authContainer = document.getElementById('auth-container');
-    const appContainer = document.getElementById('app-container');
-    
-    if (authContainer) authContainer.style.display = 'none';
-    if (appContainer) appContainer.style.display = 'block';
+    if (!verifiedEmail || verifiedEmail.toLowerCase() !== cleanEmail.toLowerCase()) {
+        console.warn("[WOLF-AUTH] handleLogin aborted: email mismatch or unverified.");
+        return;
+    }
 
-    // Reload projects scoped to this exact email
-    if (typeof loadProjects === 'function') {
-        loadProjects();
+    localStorage.setItem("wolf_current_user", verifiedEmail);
+
+    const authModal = document.getElementById("authModal");
+    const dashboardView = document.getElementById("dashboardView");
+    const projectWorkspace = document.getElementById("projectWorkspace");
+
+    if (authModal) {
+        authModal.classList.add("hidden");
+        authModal.style.display = "none";
     }
-    if (typeof renderWorkspace === 'function') {
-        renderWorkspace();
+    if (projectWorkspace) projectWorkspace.classList.add("hidden");
+    if (dashboardView) {
+        dashboardView.classList.remove("hidden");
+        dashboardView.style.display = "block";
     }
+
+    projects = loadProjectsFromLocal();
+    if (typeof loadTrash === "function") loadTrash();
+    if (typeof renderDashboard === "function") renderDashboard();
+    console.log("[WOLF-AUTH] handleLogin finished. dashboardHidden:", dashboardView?.classList.contains("hidden"));
 }
 
 // 3. Signup Form Handler
@@ -2006,6 +2032,14 @@ if (checkVerifyBtn) {
             if (auth.currentUser.emailVerified) {
                 alert('Email verified successfully! Welcome to Wolf Workspace.');
                 handleLogin(auth.currentUser.email);
+                if (typeof notifyTrackerSignup === "function") {
+    await notifyTrackerSignup({
+        name: nameEl.value.trim() || email.split("@")[0],
+        email: email.trim(),
+        
+    });
+}
+
             } else {
                 alert('Email is not verified yet. Please check your Gmail inbox/spam and tap the verification link first.');
             }
@@ -2114,57 +2148,65 @@ if (loginForm) {
 
     try {
       // 1. Authenticate with Firebase
-      const userCredential = await auth.signInWithEmailAndPassword(email, password);
-      const user = userCredential.user;
+      console.log("[WOLF-AUTH] 1. Submitting loginForm for:", email);
+const userCredential = await auth.signInWithEmailAndPassword(email, password);
+const user = userCredential.user;
+console.log("[WOLF-AUTH] 2. Firebase signIn succeeded:", {
+    email: user?.email,
+    emailVerified: user?.emailVerified,
+});
 
-      // 2. Check email verification
-      if (!user.emailVerified) {
-        await auth.signOut();
-        showLoginFeedback(
-          loginForm,
-          "Please verify your email address using the link sent to your inbox before logging in.",
-          "info"
-        );
-        return;
-      }
+if (!user.emailVerified) {
+    console.warn("[WOLF-AUTH] 2b. Email not verified -> signing out.");
+    await auth.signOut();
+    showLoginFeedback(
+        loginForm,
+        "Please verify your email address using the link sent to your inbox before logging in.",
+        "info"
+    );
+    return;
+}
 
-      // 3. Check tracker status (blocks suspended users before loading workspace)
-      if (typeof notifyTrackerLogin === "function") {
-        await notifyTrackerLogin({
-          name: user.displayName || user.email.split("@")[0],
-          email: user.email,
-        });
-      }
+sessionStorage.removeItem("wolf_logged_out");
+localStorage.setItem("wolf_current_user", user.email.trim());
 
-      // 4. Clear logout flag & show welcome feedback only after all checks pass
-      sessionStorage.removeItem("wolf_logged_out");
-      if (submitBtn) {
-        submitBtn.innerHTML = "🐺 Welcome back!";
-      }
+if (typeof notifyTrackerLogin === "function") {
+    console.log("[WOLF-AUTH] 3. Calling notifyTrackerLogin...");
+    await notifyTrackerLogin({
+        name: user.displayName || user.email.split("@")[0],
+        email: user.email,
+    });
+    console.log("[WOLF-AUTH] 4. notifyTrackerLogin passed.");
+} else {
+    console.warn("[WOLF-AUTH] 3. notifyTrackerLogin is NOT defined.");
+}
 
-      // 5. Secure pre-load & session sync
-      localStorage.setItem("wolf_current_user", user.email);
+if (submitBtn) {
+    submitBtn.innerHTML = "🐺 Welcome back!";
+}
 
-      if (typeof loadProjectsFromLocal === "function") {
-        projects = loadProjectsFromLocal();
-      }
-      if (typeof loadTrash === "function") {
-        loadTrash();
-      }
-      if (typeof renderDashboard === "function") {
-        renderDashboard();
-      }
-      if (typeof updateTrashUI === "function") {
-        updateTrashUI();
-      }
+if (typeof loadProjectsFromLocal === "function") {
+    const loaded = loadProjectsFromLocal();
+    if (typeof projects !== "undefined") projects = loaded;
+    window.projects = loaded;
+}
+if (typeof loadTrash === "function") loadTrash();
+if (typeof renderDashboard === "function") renderDashboard();
+if (typeof updateTrashUI === "function") updateTrashUI();
 
-      loginSuccessful = true;
+if (typeof handleLogin === "function") {
+    console.log("[WOLF-AUTH] 5. Calling handleLogin...");
+    await handleLogin(user.email);
+} else {
+    console.log("[WOLF-AUTH] 5. Calling showOnlyMainView('dashboardView')...");
+    showOnlyMainView("dashboardView");
+}
 
-      if (typeof handleLogin === "function") {
-        await handleLogin(user.email);
-      } else {
-        showOnlyMainView("dashboardView");
-      }
+const dashNow = document.getElementById("dashboardView");
+const isDashboardShown = Boolean(dashNow && !dashNow.classList.contains("hidden"));
+console.log("[WOLF-AUTH] 6. Post-handleLogin check -> isDashboardShown:", isDashboardShown);
+loginSuccessful = isDashboardShown;
+
     } catch (err) {
       console.error("Login Error:", err);
       // Ensure Firebase doesn't stay signed in if tracker rejected (e.g., suspended)
@@ -2194,6 +2236,8 @@ if (loginForm) {
 async function handleLogout() {
     try {
         console.log("🐺 Executing clean secure logout...");
+        console.warn("[WOLF-AUTH] handleLogout() invoked! Stack trace:", new Error().stack);
+
 
         // 1. Set flags and clear cached user
         sessionStorage.setItem('wolf_logged_out', 'true');
@@ -2323,17 +2367,21 @@ function syncProfileAndHideModal(user) {
     try {
         console.log("🐺 syncProfileAndHideModal triggered with user:", user ? user.email : "null");
 
-        if (!user) {
-            console.warn("⚠️ syncProfileAndHideModal called with null user. Forcing login view.");
-            const authModal = document.getElementById('authModal');
-            const dashboardView = document.getElementById('dashboardView');
-            if (dashboardView) dashboardView.classList.add('hidden');
+        if (!user || !user.email || !user.emailVerified || sessionStorage.getItem("wolf_logged_out") === "true") {
+            console.warn("⚠️ syncProfileAndHideModal blocked unverified/logged-out user. Forcing login view.");
+            const authModal = document.getElementById("authModal");
+            const dashboardView = document.getElementById("dashboardView");
+            const projectWorkspace = document.getElementById("projectWorkspace");
+            if (dashboardView) dashboardView.classList.add("hidden");
+            if (projectWorkspace) projectWorkspace.classList.add("hidden");
             if (authModal) {
-                authModal.classList.remove('hidden');
-                authModal.style.display = 'block';
+                authModal.classList.remove("hidden");
+                authModal.style.display = "block";
             }
             return;
         }
+
+        const userEmail = user.email.trim();
 
         const authModal = document.getElementById('authModal');
         const dashboardView = document.getElementById('dashboardView');
@@ -2344,7 +2392,7 @@ function syncProfileAndHideModal(user) {
         // Hide authentication modal safely
         if (authModal) {
             authModal.classList.add('hidden');
-            authModal.style.display = 'none'; // Ensure it's forcefully hidden
+            authModal.style.display = 'none';
         } else {
             console.error("❌ Critical: 'authModal' element not found in DOM!");
         }
@@ -2357,74 +2405,67 @@ function syncProfileAndHideModal(user) {
         // Reveal dashboard safely
         if (dashboardView) {
             dashboardView.classList.remove('hidden');
-            dashboardView.style.display = 'block'; // Ensure it's forcefully visible
+            dashboardView.style.display = 'block';
         } else {
             console.error("❌ Critical: 'dashboardView' element not found in DOM!");
         }
-        // Safe extraction of user display info
-const userEmail = user.email || "user@wolf.local";
 
-// Check if user previously saved a custom display name in localStorage
-const savedCustomNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
-let displayName = savedCustomNames[userEmail] || user.displayName || userEmail.split('@')[0] || "Wolf User";
+        // Check if user previously saved a custom display name in localStorage
+        const savedCustomNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
+        let displayName = savedCustomNames[userEmail] || user.displayName || userEmail.split('@')[0] || "Wolf User";
 
-// Update user profile elements safely
-const userNameEl = document.getElementById('userNameDisplay');
-const userEmailEl = document.getElementById('userEmailDisplay');
-const userAvatarEl = document.getElementById('userAvatar');
-const userNameInput = document.getElementById('userNameInput');
+        // Update user profile elements safely
+        const userNameEl = document.getElementById('userNameDisplay');
+        const userEmailEl = document.getElementById('userEmailDisplay');
+        const userAvatarEl = document.getElementById('userAvatar');
+        const userNameInput = document.getElementById('userNameInput');
 
-if (userNameEl) userNameEl.textContent = displayName;
-if (userEmailEl) userEmailEl.textContent = userEmail; // Real email remains locked & secure
-if (userAvatarEl) userAvatarEl.textContent = displayName.charAt(0).toUpperCase();
-if (userNameInput) userNameInput.value = displayName;
+        if (userNameEl) userNameEl.textContent = displayName;
+        if (userEmailEl) userEmailEl.textContent = userEmail;
+        if (userAvatarEl) userAvatarEl.textContent = displayName.charAt(0).toUpperCase();
+        if (userNameInput) userNameInput.value = displayName;
 
-// Inline Editable Profile Handlers
-const editProfileBtn = document.getElementById('editProfileBtn');
-const saveProfileBtn = document.getElementById('saveProfileBtn');
+        // Inline Editable Profile Handlers
+        const editProfileBtn = document.getElementById('editProfileBtn');
+        const saveProfileBtn = document.getElementById('saveProfileBtn');
 
-if (editProfileBtn && saveProfileBtn && userNameEl && userNameInput) {
-    // Click Edit: hide text span, show input box & Save button
-    editProfileBtn.onclick = () => {
-        userNameInput.value = userNameEl.textContent;
-        userNameEl.style.display = 'none';
-        userNameInput.style.display = 'inline-block';
-        userNameInput.focus();
+        if (editProfileBtn && saveProfileBtn && userNameEl && userNameInput) {
+            editProfileBtn.onclick = () => {
+                userNameInput.value = userNameEl.textContent;
+                userNameEl.style.display = 'none';
+                userNameInput.style.display = 'inline-block';
+                userNameInput.focus();
 
-        editProfileBtn.style.display = 'none';
-        saveProfileBtn.style.display = 'inline-block';
-    };
+                editProfileBtn.style.display = 'none';
+                saveProfileBtn.style.display = 'inline-block';
+            };
 
-    // Click Save: validate, update UI, store in localStorage, revert buttons
-    saveProfileBtn.onclick = () => {
-        const newName = userNameInput.value.trim();
-        if (!newName) {
-            showToast("⚠️ Username cannot be empty.");
-            return;
+            saveProfileBtn.onclick = () => {
+                const newName = userNameInput.value.trim();
+                if (!newName) {
+                    showToast("⚠️ Username cannot be empty.");
+                    return;
+                }
+
+                userNameEl.textContent = newName;
+                if (userAvatarEl) {
+                    userAvatarEl.textContent = newName.charAt(0).toUpperCase();
+                }
+
+                let customNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
+                customNames[userEmail] = newName;
+                localStorage.setItem("wolf_custom_names", JSON.stringify(customNames));
+
+                userNameInput.style.display = 'none';
+                userNameEl.style.display = 'inline';
+                saveProfileBtn.style.display = 'none';
+                editProfileBtn.style.display = 'inline-block';
+
+                showToast("✅ Username updated successfully!");
+            };
         }
 
-        // Update UI elements instantly
-        userNameEl.textContent = newName;
-        if (userAvatarEl) {
-            userAvatarEl.textContent = newName.charAt(0).toUpperCase();
-        }
-
-        // Save to localStorage mapped to this specific user email
-        let customNames = JSON.parse(localStorage.getItem("wolf_custom_names")) || {};
-        customNames[userEmail] = newName;
-        localStorage.setItem("wolf_custom_names", JSON.stringify(customNames));
-
-        // Revert view states
-        userNameInput.style.display = 'none';
-        userNameEl.style.display = 'inline';
-        saveProfileBtn.style.display = 'none';
-        editProfileBtn.style.display = 'inline-block';
-
-        showToast("✅ Username updated successfully!");
-    };
-}
-
-               // Render dashboard safely wrapped in its own try/catch so it can't blank the page
+        // Render dashboard safely wrapped in its own try/catch so it can't blank the page
         try {
             if (typeof renderDashboard === 'function') {
                 renderDashboard();
@@ -2441,7 +2482,7 @@ if (editProfileBtn && saveProfileBtn && userNameEl && userNameInput) {
         console.error("❌ Fatal Error inside syncProfileAndHideModal:", err);
     }
 }
-      
+
 function renderSettings() {
     // 1. Account-Scoped Storage Calculation
     try {
@@ -2483,24 +2524,6 @@ if (settingsExportBtn) {
         const exportBtn = document.getElementById("exportBackupBtn");
         if (exportBtn) exportBtn.click();
     });
-}
-
-//CONTROLLER TO HELP THE AUTH NEVER FALL BACK TO DEFAULT EMAIL//
-function getVerifiedWorkspaceEmail() {
-  if (sessionStorage.getItem("wolf_logged_out") === "true") {
-    return "";
-  }
-  const fbUser = typeof auth !== "undefined" && auth ? auth.currentUser : null;
-  const cachedEmail = (localStorage.getItem("wolf_current_user") || "").trim();
-
-  // Require an active, email-verified Firebase user matching cached user if present
-  if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
-    return "";
-  }
-  if (cachedEmail && cachedEmail.toLowerCase() !== fbUser.email.toLowerCase()) {
-    return "";
-  }
-  return fbUser.email.trim();
 }
 
 // ========================================
@@ -3830,17 +3853,14 @@ function showOnlyMainView(targetViewId) {
     } else if (targetViewId === 'loginView' && loginView) {
         loginView.classList.remove('hidden');
     } else {
-        // SAFE FALLBACK: If an unknown view or null is passed, never leave the screen blank!
-        console.warn(`⚠️ showOnlyMainView received unknown or missing targetViewId: "${targetViewId}". Defaulting to safe view.`);
-        
-        const savedUser = localStorage.getItem('wolf_current_user');
-        if (savedUser && dashboardView) {
-            dashboardView.classList.remove('hidden');
+        const verifiedEmail = getVerifiedWorkspaceEmail();
+        if (verifiedEmail && dashboardView) {
+            dashboardView.classList.remove("hidden");
         } else {
-            if (loginView) loginView.classList.remove('hidden');
+            if (loginView) loginView.classList.remove("hidden");
             if (authModal) {
-                authModal.classList.remove('hidden');
-                authModal.style.display = 'block';
+                authModal.classList.remove("hidden");
+                authModal.style.display = "block";
             }
         }
     }
@@ -4457,98 +4477,153 @@ registerWorkspaceActionHandler((actionName, params = {}) => {
 // 🐺 SYNCHRONIZED BOOT & AUTH HANDOFF
 // ========================================
 
+function forceShowLoginScreen() {
+  console.warn("[WOLF-AUTH] forceShowLoginScreen() called", {
+    loggedOutFlag: sessionStorage.getItem("wolf_logged_out"),
+    cachedUser: localStorage.getItem("wolf_current_user"),
+    fbEmail: typeof auth !== "undefined" && auth && auth.currentUser ? auth.currentUser.email : null,
+    fbVerified: typeof auth !== "undefined" && auth && auth.currentUser ? auth.currentUser.emailVerified : null,
+    stack: new Error().stack
+  });
+
+  const authModal = document.getElementById("authModal");
+  const dashboardView = document.getElementById("dashboardView");
+  const projectWorkspace = document.getElementById("projectWorkspace");
+  const loginView = document.getElementById("loginView");
+  const signupView = document.getElementById("signupView");
+  const verifyView = document.getElementById("verifyView");
+  const forgotPasswordView = document.getElementById("forgotPasswordView");
+
+  if (dashboardView) dashboardView.classList.add("hidden");
+  if (projectWorkspace) projectWorkspace.classList.add("hidden");
+  if (signupView) signupView.classList.add("hidden");
+  if (verifyView) verifyView.classList.add("hidden");
+  if (forgotPasswordView) forgotPasswordView.classList.add("hidden");
+
+  if (authModal) {
+    authModal.classList.remove("hidden");
+    authModal.style.display = "block";
+  }
+  if (loginView) {
+    loginView.classList.remove("hidden");
+    loginView.style.display = "block";
+  }
+
+  console.log("[WOLF-AUTH] forceShowLoginScreen() applied:", {
+    authModalHidden: authModal ? authModal.classList.contains("hidden") : "missing",
+    authModalDisplay: authModal ? authModal.style.display : "missing",
+    loginViewHidden: loginView ? loginView.classList.contains("hidden") : "missing",
+    dashboardHidden: dashboardView ? dashboardView.classList.contains("hidden") : "missing"
+  });
+}
+
+let bootAuthResolved = false;
+let bootFallbackTimer = null;
+
 document.addEventListener("DOMContentLoaded", () => {
-    console.log("🐺 Instant render triggered...");
-
-    const authModal = document.getElementById('authModal');
-    const dashboardView = document.getElementById('dashboardView');
-    const projectWorkspace = document.getElementById('projectWorkspace');
-    const loginView = document.getElementById('loginView');
     const loader = document.getElementById("appLoader");
+    const loggedOut = sessionStorage.getItem("wolf_logged_out") === "true";
+    const cachedUser = (localStorage.getItem("wolf_current_user") || "").trim();
 
-    // Check logout flag
-    if (sessionStorage.getItem('wolf_logged_out') === 'true') {
-        localStorage.removeItem('wolf_current_user');
-    }
-
-    const savedUser = localStorage.getItem('wolf_current_user');
-
-    if (savedUser) {
-        // ========================================
-        // 🐺 1. SECURE PRE-LOAD (BEFORE REVEALING UI)
-        // ========================================
-        if (typeof loadProjectsFromLocal === 'function') {
-            projects = loadProjectsFromLocal();
-        } else if (typeof loadProjects === 'function') {
-            loadProjects();
-        }
-        if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
-
-        if (typeof loadTrash === 'function') {
-            loadTrash();
-        }
-
-        // Render dashboard and trash counters in memory first
-        if (typeof renderDashboard === 'function') renderDashboard();
-        if (typeof updateTrashUI === 'function') updateTrashUI();
-
-        // Now go straight to dashboard seamlessly without a zero-project flash
-        if (authModal) authModal.classList.add('hidden');
-        if (projectWorkspace) projectWorkspace.classList.add('hidden');
-        if (dashboardView) dashboardView.classList.remove('hidden');
-
-        console.log("🐺 Instant load: Dashboard displayed from local cache with pre-loaded data.");
+    if (loggedOut) {
+        localStorage.removeItem("wolf_current_user");
+        bootAuthResolved = true;
+        forceShowLoginScreen();
+    } else if (!cachedUser) {
+        // No previous session cached; show login immediately
+        bootAuthResolved = true;
+        forceShowLoginScreen();
     } else {
-        // If no cached user, hold off and show login
-        console.log("🐺 Instant load: No local user cache. Awaiting auth state...");
-        if (dashboardView) dashboardView.classList.add('hidden');
-        if (projectWorkspace) projectWorkspace.classList.add('hidden');
+        // Cached user exists: keep login hidden while Firebase restores auth state
+        const authModal = document.getElementById("authModal");
         if (authModal) {
-            authModal.classList.remove('hidden');
-            authModal.style.display = 'block';
+            authModal.classList.add("hidden");
+            authModal.style.display = "none";
         }
-        if (loginView) loginView.classList.remove('hidden');
+
+        // Fallback in case Firebase doesn't emit onAuthStateChanged in time
+        if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+        bootFallbackTimer = setTimeout(() => {
+            if (!bootAuthResolved) {
+                const fbUser = typeof auth !== "undefined" && auth ? auth.currentUser : null;
+                if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
+                    console.warn("[WOLF-AUTH] Boot auth timeout; falling back to login screen.");
+                    bootAuthResolved = true;
+                    forceShowLoginScreen();
+                }
+            }
+        }, 3500);
     }
 
     if (loader) loader.remove();
 });
-auth.onAuthStateChanged(async (user) => {
-  if (sessionStorage.getItem("wolf_logged_out") === "true") {
-    return;
-  }
-  // ... rest of your existing auto-login logic
-});
 
-// GUARDED FIREBASE AUTH MONITOR
-if (typeof auth !== 'undefined') {
-    auth.onAuthStateChanged((user) => {
-        if (sessionStorage.getItem('wolf_logged_out') === 'true') {
-            console.log("🐺 Ignoring Firebase auth: active logout flag set.");
+if (typeof auth !== "undefined") {
+    auth.onAuthStateChanged(async (user) => {
+        console.log("[WOLF-AUTH] onAuthStateChanged fired:", {
+            userEmail: user ? user.email : null,
+            emailVerified: user ? user.emailVerified : null,
+            loggedOutFlag: sessionStorage.getItem("wolf_logged_out"),
+        });
+
+        if (sessionStorage.getItem("wolf_logged_out") === "true") {
+            localStorage.removeItem("wolf_current_user");
+            if (user && typeof auth.signOut === "function") {
+                await auth.signOut().catch(() => {});
+            }
+            if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+            bootAuthResolved = true;
+            forceShowLoginScreen();
             return;
         }
 
-        if (user && user.emailVerified) {
-            console.log("🐺 Firebase Auth State: Verified active user found:", user.email);
-            
-            // Save user locally so future boots are instant without flashing
-            localStorage.setItem('wolf_current_user', user.email);
-            
-            // Ensure data is loaded if auth triggers post-load
-            if (typeof loadProjectsFromLocal === 'function') {
-                projects = loadProjectsFromLocal();
-            }
-            if (typeof loadTrash === 'function') {
-                loadTrash();
-            }
-            if (typeof sendTrackerHeartbeat === "function") sendTrackerHeartbeat();
-            if (typeof renderDashboard === 'function') renderDashboard();
-            if (typeof updateTrashUI === 'function') updateTrashUI();
+        if (!user || !user.email || !user.emailVerified) {
+            localStorage.removeItem("wolf_current_user");
+            if (typeof clearWolfTrackerSession === "function") clearWolfTrackerSession();
+            if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+            bootAuthResolved = true;
+            forceShowLoginScreen();
+            return;
+        }
 
-            if (typeof syncProfileAndHideModal === 'function') {
-                syncProfileAndHideModal(user);
+        // Verify with tracker backend that account is NOT suspended before opening workspace
+        if (typeof notifyTrackerLogin === "function") {
+            try {
+                await notifyTrackerLogin({
+                    name: user.displayName || user.email.split("@")[0],
+                    email: user.email,
+                });
+            } catch (err) {
+                console.warn("Session blocked by tracker:", err);
+                sessionStorage.setItem("wolf_logged_out", "true");
+                localStorage.removeItem("wolf_current_user");
+                if (typeof clearWolfTrackerSession === "function") clearWolfTrackerSession();
+                await auth.signOut().catch(() => {});
+                if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+                bootAuthResolved = true;
+                forceShowLoginScreen();
+                const loginForm = document.getElementById("loginForm");
+                if (loginForm && typeof showLoginFeedback === "function") {
+                    showLoginFeedback(
+                        loginForm,
+                        err?.message || "Account is suspended by administrator.",
+                        "error"
+                    );
+                }
+                return;
             }
-        } else {
-            console.log("🐺 Firebase Auth State: No active session.");
+        }
+
+        if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+        bootAuthResolved = true;
+
+        localStorage.setItem("wolf_current_user", user.email.trim());
+        projects = loadProjectsFromLocal();
+        if (typeof loadTrash === "function") loadTrash();
+        if (typeof renderDashboard === "function") renderDashboard();
+        if (typeof updateTrashUI === "function") updateTrashUI();
+        if (typeof syncProfileAndHideModal === "function") {
+            syncProfileAndHideModal(user);
         }
     });
 }
