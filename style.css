@@ -3899,3 +3899,47 @@ body.ai-fullscreen-active .quick-capture-fab {
   color: #7dd3fc;
   border: 1px solid rgba(125, 211, 252, 0.35);
 }
+
+/*LIVE UPDATE BANNER CONTROLLER*/
+.wolf-announcement-banner {
+  position: sticky;
+  top: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wolf-announcement-info {
+  background: #1d4ed8;
+  color: #eff6ff;
+}
+
+.wolf-announcement-warning {
+  background: #b45309;
+  color: #fffbeb;
+}
+
+.wolf-announcement-critical {
+  background: #b91c1c;
+  color: #fef2f2;
+}
+
+.wolf-announcement-text {
+  line-height: 1.4;
+}
+
+.wolf-announcement-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}

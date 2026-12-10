@@ -533,32 +533,31 @@ async function forceSignOutLocalUser(message = "Your session was ended by an adm
   clearWolfTrackerSession();
 
   try {
+    sessionStorage.setItem("wolf_logged_out", "true");
     localStorage.removeItem("wolf_current_user");
     localStorage.removeItem("wolf_tracker_quotas");
-    sessionStorage.setItem("wolf_logged_out", "true");
+    localStorage.removeItem("wolf_active_user");
   } catch (_) {}
 
-  if (typeof window.handleLogout === "function") {
-    await window.handleLogout();
-  } else if (typeof handleLogout === "function") {
-    await handleLogout();
-  } else {
-    const logoutBtn = document.getElementById("logoutBtn");
-    if (logoutBtn) {
-      logoutBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    } else {
-      try {
-        if (typeof auth !== "undefined" && auth && typeof auth.signOut === "function") {
-          await auth.signOut();
-        }
-      } catch (_) {}
-      showForcedLogoutNotice(message);
+  if (typeof projects !== "undefined") projects = [];
+  if (typeof trashBin !== "undefined") trashBin = [];
+  if (typeof activeProjectId !== "undefined") activeProjectId = null;
+
+  try {
+    if (typeof auth !== "undefined" && auth && typeof auth.signOut === "function") {
+      await auth.signOut();
     }
-    return;
+  } catch (_) {}
+
+  if (typeof handleLogout === "function") {
+    try {
+      await handleLogout();
+    } catch (_) {}
   }
 
   showForcedLogoutNotice(message);
 }
+
 
 async function notifyTrackerSignup({ name, email }) {
   const userId = makeTrackerUserId(email || name);
@@ -668,3 +667,83 @@ function checkWolfQuota(kind, nextCount) {
 
 window.checkWolfQuota = checkWolfQuota;
 window.getWolfTrackerQuotas = getWolfTrackerQuotas;
+
+//LIVE UPDATE BANNER CONTROLLER//
+const DISMISSED_ANNOUNCEMENT_KEY = "wolf_dismissed_announcement_id";
+
+function getDismissedAnnouncementId() {
+  try {
+    return sessionStorage.getItem(DISMISSED_ANNOUNCEMENT_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function setDismissedAnnouncementId(id) {
+  try {
+    if (id) sessionStorage.setItem(DISMISSED_ANNOUNCEMENT_KEY, id);
+  } catch (_) {}
+}
+
+function renderWolfAnnouncementBanner(announcement) {
+  let banner = document.getElementById("wolfAnnouncementBanner");
+  const isActive = Boolean(announcement && announcement.active && announcement.message);
+  const isDismissed = isActive && announcement.id && announcement.id === getDismissedAnnouncementId();
+
+  if (!isActive || isDismissed) {
+    if (banner) banner.remove();
+    return;
+  }
+
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "wolfAnnouncementBanner";
+    banner.setAttribute("role", "status");
+    document.body.prepend(banner);
+  }
+
+  const level = ["info", "warning", "critical"].includes(announcement.level)
+    ? announcement.level
+    : "info";
+
+  banner.className = `wolf-announcement-banner wolf-announcement-${level}`;
+  banner.innerHTML = `
+    <span class="wolf-announcement-text">${escapeAnnouncementHtml(announcement.message)}</span>
+    <button type="button" class="wolf-announcement-close" aria-label="Dismiss announcement">&times;</button>
+  `;
+
+  banner.querySelector(".wolf-announcement-close")?.addEventListener("click", () => {
+    if (announcement.id) setDismissedAnnouncementId(announcement.id);
+    banner.remove();
+  });
+}
+
+function escapeAnnouncementHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function startWolfAnnouncementStream() {
+  if (window._wolfAnnouncementEs) {
+    window._wolfAnnouncementEs.close();
+  }
+  const streamUrl = `${WOLF_TRACKER_CLIENT.API_BASE_URL}/api/tracker/stream`;
+  const es = new EventSource(streamUrl);
+  window._wolfAnnouncementEs = es;
+
+  es.onmessage = (event) => {
+    try {
+      const payload = JSON.parse(event.data);
+      if (payload && "announcement" in payload) {
+        renderWolfAnnouncementBanner(payload.announcement);
+      }
+    } catch (_) {}
+  };
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  startWolfAnnouncementStream();
+});

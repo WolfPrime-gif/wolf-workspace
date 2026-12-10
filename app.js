@@ -1903,6 +1903,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // 2. Password Visibility Toggles
     setupPasswordToggles();
 
+const verifiedEmail = getVerifiedWorkspaceEmail();
+if (!verifiedEmail) {
+  return;
+}
+
  // Helper: Set user session and render dashboard (fixes blank screen)
 function handleLogin(email) {
     // Use the 'email' parameter correctly
@@ -2478,6 +2483,24 @@ if (settingsExportBtn) {
         const exportBtn = document.getElementById("exportBackupBtn");
         if (exportBtn) exportBtn.click();
     });
+}
+
+//CONTROLLER TO HELP THE AUTH NEVER FALL BACK TO DEFAULT EMAIL//
+function getVerifiedWorkspaceEmail() {
+  if (sessionStorage.getItem("wolf_logged_out") === "true") {
+    return "";
+  }
+  const fbUser = typeof auth !== "undefined" && auth ? auth.currentUser : null;
+  const cachedEmail = (localStorage.getItem("wolf_current_user") || "").trim();
+
+  // Require an active, email-verified Firebase user matching cached user if present
+  if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
+    return "";
+  }
+  if (cachedEmail && cachedEmail.toLowerCase() !== fbUser.email.toLowerCase()) {
+    return "";
+  }
+  return fbUser.email.trim();
 }
 
 // ========================================
