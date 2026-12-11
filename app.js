@@ -2190,6 +2190,14 @@ if (typeof notifyTrackerLogin === "function") {
 if (submitBtn) {
     submitBtn.innerHTML = "🐺 Welcome back!";
 }
+if (typeof startSilentWorkspaceSync === "function") {
+  startSilentWorkspaceSync(12000);
+} else if (
+  typeof window !== "undefined" &&
+  typeof window.startSilentWorkspaceSync === "function"
+) {
+  window.startSilentWorkspaceSync(12000);
+}
 
 if (typeof loadProjectsFromLocal === "function") {
     const loaded = loadProjectsFromLocal();
@@ -2286,7 +2294,7 @@ async function handleLogout() {
         if (typeof showToast === 'function') {
             showToast("🔒 Logged out securely.");
         }
-        
+        stopSilentWorkspaceSync();
         console.log("🐺 Logout complete. Login view restored.");
         window.handleLogout = handleLogout;
     } catch (err) {

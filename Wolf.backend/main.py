@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from universal_ai import (
     library_router,
+    tracker_router,
     add_notebook_entry,
     add_session_documents,
     ask_ai,
@@ -16,6 +17,7 @@ from universal_ai import (
     load_user_session,
     update_notebook_entry,
 )
+
 
 app = FastAPI(title="Universal Wolf AI API", version="0.3.0")
 
@@ -36,6 +38,7 @@ app.add_middleware(
 
 # Mount library_router AFTER `app` is created
 app.include_router(library_router)
+app.include_router(tracker_router)
 
 class ChatRequest(BaseModel):
     app_id: str = Field(..., min_length=1)

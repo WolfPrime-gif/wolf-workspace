@@ -8,8 +8,6 @@ const WORKSPACE_USER_KEY = "wolf_workspace_active_user";
 const WORKSPACE_TASKS_KEY = "wolf_workspace_tasks";
 const WORKSPACE_NOTES_KEY = "wolf_workspace_notes";
 
-
-
 function readList(key) {
   try {
     const raw = localStorage.getItem(key);
@@ -28,23 +26,25 @@ function writeList(key, list) {
   }
 }
 
-
-//AI TO READ THE LOGGED IN USER DATA
+// AI TO READ THE LOGGED IN USER DATA (Strict: no "guest" fallback)
 export function sanitizeUserId(rawUser) {
-  let identifier = "guest";
+  let identifier = "";
 
   if (!rawUser) {
-    return identifier;
+    return "";
   }
 
   if (typeof rawUser === "object") {
-    identifier = rawUser.email || rawUser.userEmail || rawUser.uid || "guest";
+    identifier = rawUser.email || rawUser.userEmail || rawUser.uid || "";
   } else if (typeof rawUser === "string") {
     const trimmed = rawUser.trim();
+    if (!trimmed || trimmed.toLowerCase() === "guest") {
+      return "";
+    }
     if (trimmed.startsWith("{")) {
       try {
         const parsed = JSON.parse(trimmed);
-        identifier = parsed.email || parsed.userEmail || parsed.uid || "guest";
+        identifier = parsed.email || parsed.userEmail || parsed.uid || "";
       } catch {
         identifier = trimmed;
       }
@@ -59,14 +59,15 @@ export function sanitizeUserId(rawUser) {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
 
-  return cleaned || "guest";
+  return cleaned || "";
 }
 
 export function getActiveWorkspaceUser() {
   try {
     const saved = localStorage.getItem("wolf_current_user");
-    if (saved) {
-      return sanitizeUserId(saved);
+    const sanitizedSaved = sanitizeUserId(saved);
+    if (sanitizedSaved) {
+      return sanitizedSaved;
     }
   } catch {
     // Ignore storage read errors
@@ -76,17 +77,21 @@ export function getActiveWorkspaceUser() {
     return sanitizeUserId(window.auth.currentUser.email);
   }
 
-  return "guest";
+  return "";
 }
 
 export function getUserScopedKey(baseKey, userId = getActiveWorkspaceUser()) {
   const safeUser = sanitizeUserId(userId);
+  if (!safeUser) return "";
   return `wolf_${safeUser}_${baseKey}`;
 }
 
 export function loadUserProjects(userId = getActiveWorkspaceUser()) {
+  const safeUser = sanitizeUserId(userId);
+  if (!safeUser) return [];
   try {
-    const key = getUserScopedKey("projects", userId);
+    const key = getUserScopedKey("projects", safeUser);
+    if (!key) return [];
     const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
@@ -96,21 +101,47 @@ export function loadUserProjects(userId = getActiveWorkspaceUser()) {
 }
 
 export function saveUserProjects(projectsList, userId = getActiveWorkspaceUser()) {
+  const safeUser = sanitizeUserId(userId);
+  if (!safeUser) return;
   try {
-    const key = getUserScopedKey("projects", userId);
-    localStorage.setItem(key, JSON.stringify(Array.isArray(projectsList) ? projectsList : []));
+    const key = getUserScopedKey("projects", safeUser);
+    if (!key) return;
+    const normalized = Array.isArray(projectsList) ? projectsList : [];
+    localStorage.setItem(key, JSON.stringify(normalized));
+
+    // Keep global projects & silent UI sync aligned immediately
+    if (typeof window !== "undefined") {
+      window.projects = normalized;
+    }
+    if (typeof projects !== "undefined") {
+      projects = normalized;
+    }
   } catch {
     // Ignore storage quota errors
   }
 }
+
 let registeredActionHandler = null;
 
 export function registerWorkspaceActionHandler(fn) {
   registeredActionHandler = typeof fn === "function" ? fn : null;
 }
 
+function notifyWorkspaceMutation(eventName, detail = {}) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(eventName, { detail }));
+    if (typeof window.refreshWorkspaceSilently === "function") {
+      window.refreshWorkspaceSilently(eventName);
+    }
+    window.refreshWorkspaceSilently;
+    if (typeof window.syncWorkspaceActivity === "function") {
+      window.syncWorkspaceActivity(eventName).catch(() => {});
+      
+    }
+  }
+}
 
-  function resolveTargetProject(userProjects, params = {}, activeUser = "") {
+function resolveTargetProject(userProjects, params = {}, activeUser = "") {
   const rawId = String(
     params.projectId || params.project_id || ""
   ).trim();
@@ -156,9 +187,19 @@ export function registerWorkspaceActionHandler(fn) {
 
 export function handleWorkspaceAction(actionName, params = {}) {
   const activeUser = getActiveWorkspaceUser();
+  if (!activeUser) {
+    console.warn("[WOLF-BRIDGE] Blocked workspace action: no authenticated user.");
+    return null;
+  }
 
   if (typeof registeredActionHandler === "function") {
-    return registeredActionHandler(actionName, params, activeUser);
+    const result = registeredActionHandler(actionName, params, activeUser);
+    notifyWorkspaceMutation("wolf-workspace:action-handled", {
+      userId: activeUser,
+      actionName,
+      params,
+    });
+    return result;
   }
 
   let userProjects = loadUserProjects(activeUser);
@@ -189,18 +230,12 @@ export function handleWorkspaceAction(actionName, params = {}) {
       };
       userProjects.push(targetProject);
       saveUserProjects(userProjects, activeUser);
-      if (activeUser) {
-        localStorage.setItem(`wolf_${activeUser}_activeProjectId`, targetProject.id);
-      }
-      window.dispatchEvent(
-        new CustomEvent("wolf-workspace:projects-updated", {
-          detail: {
-            userId: activeUser,
-            projectId: targetProject.id,
-            projects: userProjects,
-          },
-        })
-      );
+      localStorage.setItem(`wolf_${activeUser}_activeProjectId`, targetProject.id);
+      notifyWorkspaceMutation("wolf-workspace:projects-updated", {
+        userId: activeUser,
+        projectId: targetProject.id,
+        projects: userProjects,
+      });
     }
     return targetProject;
   }
@@ -221,11 +256,11 @@ export function handleWorkspaceAction(actionName, params = {}) {
       dueDate: params.due ? String(params.due).trim() : (params.dueDate ? String(params.dueDate).trim() : ""),
     });
     saveUserProjects(userProjects, activeUser);
-    window.dispatchEvent(
-      new CustomEvent("wolf-workspace:tasks-updated", {
-        detail: { userId: activeUser, projectId: targetProject.id, tasks: targetProject.tasks },
-      })
-    );
+    notifyWorkspaceMutation("wolf-workspace:tasks-updated", {
+      userId: activeUser,
+      projectId: targetProject.id,
+      tasks: targetProject.tasks,
+    });
     return;
   }
 
@@ -243,16 +278,17 @@ export function handleWorkspaceAction(actionName, params = {}) {
       updatedAt: Date.now(),
     });
     saveUserProjects(userProjects, activeUser);
-    window.dispatchEvent(
-      new CustomEvent("wolf-workspace:notes-updated", {
-        detail: { userId: activeUser, projectId: targetProject.id, notes: targetProject.notes },
-      })
-    );
+    notifyWorkspaceMutation("wolf-workspace:notes-updated", {
+      userId: activeUser,
+      projectId: targetProject.id,
+      notes: targetProject.notes,
+    });
   }
 }
 
 function loadUserNotebooksForAI(userId = getActiveWorkspaceUser()) {
   const safeUser = sanitizeUserId(userId);
+  if (!safeUser) return [];
   const cacheKey = `wolf_ai_notebooks_cache__wolf_workspace__${safeUser}`;
 
   try {

@@ -13,6 +13,37 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+#WOLF TRACKER IMPORTS
+from threading import RLock
+from typing import List, Literal, Optional
+import asyncio
+import hmac
+import secrets
+import smtplib
+import time
+from email.message import EmailMessage
+
+from fastapi import Depends, Header
+from fastapi.responses import StreamingResponse
+
+def load_local_env(env_path: str = ".env") -> None:
+    path = Path(env_path)
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+load_local_env(str(Path(__file__).resolve().parent / ".env"))
+
+
 library_router = APIRouter(prefix="/ai/library", tags=["ai-library"])
 
 LIBRARY_STORAGE_DIR = Path(
@@ -32,7 +63,11 @@ from urllib.parse import urlparse
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
-GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
+if not GEMINI_API_KEY:
+    return None, "AUTH_CONFIG_ERROR"
+
 
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
@@ -1359,3 +1394,486 @@ def delete_library_file(item_id: str, user_id: str = Query("default")):
     _save_library_records_atomic(user_id, remaining)
     return {"ok": True, "deleted_id": item_id, "items": remaining}
 
+# ==========================================
+# WOLF WORKSPACE TRACKER ROUTER
+# ==========================================
+
+tracker_router = APIRouter(prefix="/api/tracker", tags=["wolf-tracker"])
+
+WORKSPACE_DIR = os.getenv(
+    "WOLF_WORKSPACE_DIR",
+    str(Path(__file__).resolve().parent / "data"),
+)
+TRACKER_FILE = os.path.join(WORKSPACE_DIR, "tracker_state.json")
+_tracker_lock = RLock()
+
+
+class TrackerSignupPayload(BaseModel):
+    user_id: str
+    name: str
+    email: str
+
+
+class TrackerLoginPayload(BaseModel):
+    user_id: str
+    name: Optional[str] = None
+    email: Optional[str] = None
+
+
+class TrackerHeartbeatPayload(BaseModel):
+    user_id: str
+    session_id: Optional[str] = None
+    event_label: Optional[str] = None
+    projects: int = 0
+    tasks: int = 0
+    completedTasks: int = 0
+    notebooks: int = 0
+    library: int = 0
+    chats: int = 0
+    progress: int = 0
+
+
+class TrackerModeratePayload(BaseModel):
+    user_id: str
+    action: str  # "logout" | "suspend" | "reinstate" | "set_quotas"
+    reason: Optional[str] = ""
+    max_chats: Optional[int] = None
+    max_library: Optional[int] = None
+
+
+class TrackerAnnouncementPayload(BaseModel):
+    message: str = ""
+    level: Literal["info", "warning", "critical"] = "info"
+    active: bool = True
+
+
+class EmailRecipient(BaseModel):
+    email: str
+    name: str = ""
+
+
+class TrackerEmailRequest(BaseModel):
+    mode: str = "all"
+    recipients: List[EmailRecipient]
+    subject: str
+    body: str
+
+
+def require_admin(x_admin_key: str | None = Header(default=None, alias="X-Admin-Key")) -> None:
+    expected_secret = os.getenv("ADMIN_SECRET", "").strip()
+    if not expected_secret:
+        raise HTTPException(
+            status_code=500,
+            detail="ADMIN_SECRET is not configured on the server.",
+        )
+    if not x_admin_key or not hmac.compare_digest(x_admin_key.strip(), expected_secret):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing admin credentials.",
+        )
+
+
+def _default_user_quotas() -> dict:
+    return {
+        "max_chats": None,
+        "max_library": None,
+    }
+
+
+def _default_announcement() -> dict:
+    return {
+        "id": "",
+        "message": "",
+        "level": "info",
+        "active": False,
+        "updated_at": "",
+    }
+
+
+def _default_tracker_state() -> dict:
+    return {
+        "users": {},
+        "events": [],
+        "announcement": _default_announcement(),
+    }
+
+
+def load_tracker_state() -> dict:
+    if not os.path.isfile(TRACKER_FILE):
+        return _default_tracker_state()
+    try:
+        with open(TRACKER_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return _default_tracker_state()
+    if not isinstance(data, dict):
+        return _default_tracker_state()
+    data.setdefault("users", {})
+    data.setdefault("events", [])
+    data.setdefault("announcement", _default_announcement())
+    return data
+
+
+def save_tracker_state(state: dict) -> None:
+    os.makedirs(WORKSPACE_DIR, exist_ok=True)
+    tmp_path = TRACKER_FILE + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=4)
+    os.replace(tmp_path, TRACKER_FILE)
+
+
+def _push_tracker_event(state: dict, text: str) -> None:
+    state["events"].insert(0, {
+        "text": text,
+        "time": time.strftime("%H:%M:%S"),
+    })
+    state["events"] = state["events"][:25]
+
+
+def _build_tracker_overview(state: dict) -> dict:
+    users_list = list(state.get("users", {}).values())
+    online_count = sum(1 for u in users_list if u.get("status") == "online")
+    total_count = len(users_list)
+    new_count = sum(1 for u in users_list if u.get("isNewToday"))
+    avg_progress = (
+        round(sum(u.get("progress", 0) for u in users_list) / total_count)
+        if total_count
+        else 0
+    )
+
+    return {
+        "status": "success",
+        "stats": {
+            "online": online_count,
+            "total": total_count,
+            "newToday": new_count,
+            "avgProgress": avg_progress,
+        },
+        "users": users_list,
+        "events": state.get("events", []),
+        "announcement": state.get("announcement") or _default_announcement(),
+    }
+
+
+@tracker_router.post("/signup")
+def tracker_signup(payload: TrackerSignupPayload):
+    with _tracker_lock:
+        state = load_tracker_state()
+        users = state["users"]
+        existing = users.get(payload.user_id)
+        quotas = (
+            existing.get("quotas")
+            if existing and isinstance(existing.get("quotas"), dict)
+            else _default_user_quotas()
+        )
+
+        users[payload.user_id] = {
+            "id": payload.user_id,
+            "name": payload.name.strip() or payload.user_id,
+            "email": payload.email.strip(),
+            "status": "online",
+            "isNewToday": True,
+            "revoked": False,
+            "session_id": secrets.token_urlsafe(10),
+            "progress": existing.get("progress", 5) if existing else 5,
+            "projects": existing.get("projects", 0) if existing else 0,
+            "notebooks": existing.get("notebooks", 0) if existing else 0,
+            "library": existing.get("library", 0) if existing else 0,
+            "chats": existing.get("chats", 0) if existing else 0,
+            "quotas": quotas,
+            "lastSeen": "Joined just now",
+        }
+
+        _push_tracker_event(state, f"✨ New user {users[payload.user_id]['name']} signed up")
+        save_tracker_state(state)
+
+        return {
+            "status": "success",
+            "session_id": users[payload.user_id]["session_id"],
+            "user": users[payload.user_id],
+        }
+
+
+@tracker_router.post("/login")
+def tracker_login(payload: TrackerLoginPayload):
+    with _tracker_lock:
+        state = load_tracker_state()
+        user = state["users"].get(payload.user_id)
+
+        if not user:
+            user = {
+                "id": payload.user_id,
+                "name": (payload.name or payload.user_id).strip(),
+                "email": (payload.email or "").strip(),
+                "status": "online",
+                "isNewToday": False,
+                "revoked": False,
+                "session_id": secrets.token_urlsafe(10),
+                "progress": 10,
+                "projects": 0,
+                "notebooks": 0,
+                "library": 0,
+                "chats": 0,
+                "quotas": _default_user_quotas(),
+                "lastSeen": "Active now",
+            }
+            state["users"][payload.user_id] = user
+        else:
+            if user.get("status") == "suspended":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Account is suspended by administrator.",
+                )
+            if payload.name:
+                user["name"] = payload.name.strip()
+            if payload.email:
+                user["email"] = payload.email.strip()
+            if not isinstance(user.get("quotas"), dict):
+                user["quotas"] = _default_user_quotas()
+            user["status"] = "online"
+            user["revoked"] = False
+            user["session_id"] = secrets.token_urlsafe(10)
+            user["lastSeen"] = "Active now"
+
+        _push_tracker_event(state, f"🟢 {user['name']} logged into Wolf Workspace")
+        save_tracker_state(state)
+
+        return {
+            "status": "success",
+            "session_id": user["session_id"],
+            "quotas": user["quotas"],
+            "user": user,
+        }
+
+
+@tracker_router.post("/heartbeat")
+def tracker_heartbeat(payload: TrackerHeartbeatPayload):
+    with _tracker_lock:
+        state = load_tracker_state()
+        user = state["users"].get(payload.user_id)
+
+        if not user:
+            return {
+                "status": "ok",
+                "allowed": True,
+                "reason": None,
+                "quotas": _default_user_quotas(),
+            }
+
+        quotas = (
+            user.get("quotas")
+            if isinstance(user.get("quotas"), dict)
+            else _default_user_quotas()
+        )
+        user["quotas"] = quotas
+
+        if user.get("status") == "suspended":
+            return {
+                "status": "blocked",
+                "allowed": False,
+                "reason": "suspended",
+                "quotas": quotas,
+            }
+
+        if user.get("revoked"):
+            user["status"] = "offline"
+            save_tracker_state(state)
+            return {
+                "status": "revoked",
+                "allowed": False,
+                "reason": "revoked",
+                "quotas": quotas,
+            }
+
+        if payload.session_id and user.get("session_id") and user.get("session_id") != payload.session_id:
+            print(
+                f"[TRACKER SESSION MISMATCH] user={payload.user_id} "
+                f"payload_sid={payload.session_id} current_sid={user.get('session_id')}"
+            )
+            return {
+                "status": "revoked",
+                "allowed": False,
+                "reason": "revoked",
+                "quotas": quotas,
+            }
+
+        user["status"] = "online"
+        user["projects"] = payload.projects
+        user["tasks"] = payload.tasks
+        user["completedTasks"] = payload.completedTasks
+        user["notebooks"] = payload.notebooks
+        user["library"] = max(int(user.get("library") or 0), int(payload.library or 0))
+        user["chats"] = max(int(user.get("chats") or 0), int(payload.chats or 0))
+        user["progress"] = payload.progress
+        user["lastSeen"] = "Active now"
+
+        save_tracker_state(state)
+        return {
+            "status": "ok",
+            "allowed": True,
+            "reason": None,
+            "quotas": quotas,
+        }
+
+
+@tracker_router.get("/overview")
+def tracker_overview():
+    with _tracker_lock:
+        state = load_tracker_state()
+        return _build_tracker_overview(state)
+
+
+@tracker_router.get("/stream")
+async def tracker_stream():
+    async def event_generator():
+        last_signature = None
+        while True:
+            with _tracker_lock:
+                state = load_tracker_state()
+                payload = _build_tracker_overview(state)
+
+            raw = json.dumps(payload, sort_keys=True)
+            if raw != last_signature:
+                last_signature = raw
+                yield f"data: {json.dumps(payload)}\n\n"
+
+            await asyncio.sleep(2)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@tracker_router.post("/moderate", dependencies=[Depends(require_admin)])
+def tracker_moderate(payload: TrackerModeratePayload):
+    with _tracker_lock:
+        state = load_tracker_state()
+        user = state["users"].get(payload.user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found in tracker.")
+
+        quotas = user.setdefault("quotas", _default_user_quotas())
+        reason_suffix = (
+            f" ({payload.reason.strip()})" if payload.reason and payload.reason.strip() else ""
+        )
+
+        if payload.action == "logout":
+            user["status"] = "offline"
+            user["revoked"] = True
+            user["session_id"] = None
+            user["lastSeen"] = "Logged out by admin"
+            _push_tracker_event(state, f"🚪 Forced logout on {user['name']}{reason_suffix}")
+        elif payload.action == "suspend":
+            user["status"] = "suspended"
+            user["revoked"] = True
+            user["session_id"] = None
+            user["lastSeen"] = "Suspended by admin"
+            _push_tracker_event(state, f"⛔ Suspended {user['name']}{reason_suffix}")
+        elif payload.action == "reinstate":
+            user["status"] = "offline"
+            user["revoked"] = False
+            user["lastSeen"] = "Reinstated by admin"
+            _push_tracker_event(state, f"✅ Reinstated {user['name']}")
+        elif payload.action == "set_quotas":
+            quotas["max_chats"] = (
+                payload.max_chats if payload.max_chats and payload.max_chats > 0 else None
+            )
+            quotas["max_library"] = (
+                payload.max_library if payload.max_library and payload.max_library > 0 else None
+            )
+            _push_tracker_event(
+                state,
+                f"📏 Updated quotas for {user['name']} "
+                f"(AI chats: {quotas['max_chats'] or '∞'}, Library: {quotas['max_library'] or '∞'})"
+                f"{reason_suffix}",
+            )
+        else:
+            raise HTTPException(status_code=400, detail="Unsupported moderation action.")
+
+        save_tracker_state(state)
+        return {"status": "success", "user": user}
+
+
+@tracker_router.post("/announcement", dependencies=[Depends(require_admin)])
+def tracker_set_announcement(payload: TrackerAnnouncementPayload):
+    with _tracker_lock:
+        state = load_tracker_state()
+        clean_msg = (payload.message or "").strip()
+
+        if not payload.active or not clean_msg:
+            state["announcement"] = _default_announcement()
+            _push_tracker_event(state, "📢 Cleared active workspace announcement")
+        else:
+            state["announcement"] = {
+                "id": secrets.token_urlsafe(6),
+                "message": clean_msg,
+                "level": payload.level,
+                "active": True,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            _push_tracker_event(
+                state, f"📢 Published [{payload.level.upper()}] announcement: {clean_msg}"
+            )
+
+        save_tracker_state(state)
+        return {"status": "success", "announcement": state["announcement"]}
+
+
+@tracker_router.post("/auth/verify", dependencies=[Depends(require_admin)])
+def verify_tracker_admin():
+    return {"ok": True, "authenticated": True}
+
+
+@tracker_router.post("/email", dependencies=[Depends(require_admin)])
+def send_tracker_email(payload: TrackerEmailRequest):
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "")
+    smtp_pass = os.getenv("SMTP_PASS", "")
+    smtp_from = os.getenv("SMTP_FROM", smtp_user)
+
+    if not smtp_user or not smtp_pass:
+        raise HTTPException(
+            status_code=500,
+            detail="SMTP_USER and SMTP_PASS environment variables are not configured.",
+        )
+
+    sent = 0
+    failed = 0
+    errors = []
+
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_pass)
+
+            for recipient in payload.recipients:
+                addr = recipient.email.strip()
+                if "@" not in addr:
+                    failed += 1
+                    continue
+
+                display_name = recipient.name.strip() or addr.split("@")[0]
+                personalized_body = payload.body.replace("{{name}}", display_name)
+
+                msg = EmailMessage()
+                msg["Subject"] = payload.subject
+                msg["From"] = smtp_from
+                msg["To"] = addr
+                msg.set_content(personalized_body)
+
+                try:
+                    server.send_message(msg)
+                    sent += 1
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{addr}: {exc}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SMTP connection failed: {exc}")
+
+    return {"ok": True, "sent": sent, "failed": failed, "errors": errors}
