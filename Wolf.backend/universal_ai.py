@@ -742,6 +742,9 @@ def _decode_actions(raw_actions: object, allowed_names: set[str] | None) -> list
 def _call_gemini(
     messages: list[dict], effective_role: str
 ) -> tuple[dict | None, str | None]:
+    if not GEMINI_API_KEY:
+        return None, "AUTH_CONFIG_ERROR"
+    
     gemini_contents = [
         {
             "role": "model" if msg["role"] == "assistant" else "user",
