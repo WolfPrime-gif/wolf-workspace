@@ -65,10 +65,6 @@ URL_REGEX = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
-if not GEMINI_API_KEY:
-    return None, "AUTH_CONFIG_ERROR"
-
-
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
