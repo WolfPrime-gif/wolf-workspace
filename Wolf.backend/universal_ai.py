@@ -23,6 +23,11 @@ import smtplib
 import time
 from email.message import EmailMessage
 
+from fastapi import Depends, HTTPException
+from fastapi.responses import HTMLResponse
+
+import threading
+
 from fastapi import Depends, Header
 from fastapi.responses import StreamingResponse
 
@@ -740,11 +745,17 @@ def _decode_actions(raw_actions: object, allowed_names: set[str] | None) -> list
 # --- 4. Gemini Call with Structured JSON Schema ---
 
 def _call_gemini(
-    messages: list[dict], effective_role: str
+    messages: list[dict], effective_role: str, user_id: str = ""
 ) -> tuple[dict | None, str | None]:
     if not GEMINI_API_KEY:
         return None, "AUTH_CONFIG_ERROR"
-    
+
+    clean_user = (user_id or "").strip().lower()
+    if clean_user:
+        allowed, _, _ = check_user_token_quota(clean_user)
+        if not allowed:
+            return None, "QUOTA_EXCEEDED"
+
     gemini_contents = [
         {
             "role": "model" if msg["role"] == "assistant" else "user",
@@ -770,25 +781,41 @@ def _call_gemini(
     last_error_code = "AI_UNAVAILABLE"
     for model in GEMINI_MODELS:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        m_start = time.perf_counter()
         try:
+            print(f"[WolfAI] Calling Gemini model: {model} ...")
             res = HTTP.post(url, headers=headers, json=payload, timeout=TIMEOUT)
+            elapsed_ms = (time.perf_counter() - m_start) * 1000
+            print(f"[WolfAI] {model} -> status={res.status_code} in {elapsed_ms:.0f}ms")
+
             if res.ok:
-                raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+                resp_json = res.json()
+                if clean_user:
+                    record_user_gemini_usage(
+                        clean_user,
+                        model,
+                        resp_json.get("usageMetadata"),
+                    )
+
+                candidates = resp_json.get("candidates") or []
+                parts = (
+                    ((candidates[0] or {}).get("content") or {}).get("parts") or []
+                    if candidates
+                    else []
+                )
+                raw_text = (parts[0] or {}).get("text", "") if parts else ""
                 parsed = json.loads(raw_text)
                 if isinstance(parsed, dict) and "reply" in parsed:
                     return parsed, None
                 last_error_code = "INVALID_AI_FORMAT"
                 continue
+
             if res.status_code in (429, 503):
                 last_error_code = "AI_BUSY"
                 continue
             if res.status_code in (401, 403):
                 return None, "AUTH_CONFIG_ERROR"
             last_error_code = f"HTTP_{res.status_code}"
-            m_start = time.perf_counter()
-            print(f"[WolfAI] Calling Gemini model: {model} ...")
-            elapsed_ms = (time.perf_counter() - m_start) * 1000
-            print(f"[WolfAI] {model} -> status={res. status_code} in {elapsed_ms:.0f}ms")
         except json.JSONDecodeError:
             last_error_code = "INVALID_AI_FORMAT"
         except requests.Timeout:
@@ -797,10 +824,8 @@ def _call_gemini(
             last_error_code = "NETWORK_OFFLINE"
         except requests.RequestException:
             last_error_code = "NETWORK_ERROR"
-    
 
     return None, last_error_code
-    
 
 # --- 5. Public Universal Entry Point ---
 
@@ -811,7 +836,6 @@ def ask_ai(
     session_id: str = "default",
     mode: str = "chat",
     system_role: str = "You are a helpful universal AI assistant.",
-    
     available_actions: list[dict] | None = None,
     workspace_context: dict | None = None,
 ) -> dict:
@@ -822,9 +846,24 @@ def ask_ai(
             "error_code": "MISSING_IDENTITY",
             "message": "Both app_id and user_id are required.",
         }
+
+    clean_user = str(user_id).strip().lower()
+    allowed, used_today, quota_limit = check_user_token_quota(clean_user)
+    if not allowed:
+        return {
+            "ok": False,
+            "error_code": "QUOTA_EXCEEDED",
+            "message": (
+                f"Daily AI token quota reached ({used_today:,} / {quota_limit:,} tokens). "
+                "Please try again tomorrow."
+            ),
+            "used_today": used_today,
+            "quota_limit": quota_limit,
+        }
+
     t_start = time.perf_counter()
     print(f"[WolfAI] ask_ai start | user={user_id} session={session_id} mode={mode}")
-   
+
     history = load_user_session(app_id, user_id, session_id)
     messages = history[-MAX_HISTORY:] + [{"role": "user", "content": prompt}]
     store = _read_user_store(app_id, user_id)
@@ -845,24 +884,32 @@ def ask_ai(
         url_context=url_ctx,
     )
 
-
-    parsed, error_code = _call_gemini(messages, effective_role)
+    parsed, error_code = _call_gemini(messages, effective_role, user_id=clean_user)
 
     if error_code or not parsed:
+        _, latest_used, latest_limit = check_user_token_quota(clean_user)
         friendly_messages = {
+            "QUOTA_EXCEEDED": (
+                f"Daily AI token quota reached ({latest_used:,} / {latest_limit:,} tokens). "
+                "Please try again tomorrow."
+            ),
             "NETWORK_OFFLINE": "No internet connection. Please check your network and retry.",
             "NETWORK_TIMEOUT": "The connection was too slow and timed out. Tap to retry.",
             "AI_BUSY": "The AI is temporarily busy. Please try again in a moment.",
             "AUTH_CONFIG_ERROR": "Server AI key configuration error.",
             "INVALID_AI_FORMAT": "AI returned an unreadable format. Please retry.",
         }
-        return {
+        result = {
             "ok": False,
             "error_code": error_code or "UNKNOWN_ERROR",
             "message": friendly_messages.get(
                 error_code, "Something went wrong reaching the AI. Please retry."
             ),
         }
+        if error_code == "QUOTA_EXCEEDED":
+            result["used_today"] = latest_used
+            result["quota_limit"] = latest_limit
+        return result
 
     reply_text = str(parsed.get("reply", "")).strip()
     allowed_names = (
@@ -876,9 +923,9 @@ def ask_ai(
         {"role": "user", "content": prompt},
         {"role": "assistant", "content": reply_text},
     ]
-    save_user_session(app_id, user_id, updated_history,  session_id, title_seed=prompt)
+    save_user_session(app_id, user_id, updated_history, session_id, title_seed=prompt)
     total_ms = (time.perf_counter() - t_start) * 1000
-    print(f"[WolfAI] ask_ai complete in {total_ms:.0f}ms |   ok=True actions={len(decoded_actions)}")
+    print(f"[WolfAI] ask_ai complete in {total_ms:.0f}ms | ok=True actions={len(decoded_actions)}")
     return {
         "ok": True,
         "app_id": app_id,
@@ -887,7 +934,7 @@ def ask_ai(
         "reply": reply_text,
         "actions": decoded_actions,
     }
-    
+
     
 MAX_WORKSPACE_CHARS = 2500
 
@@ -1876,3 +1923,132 @@ def send_tracker_email(payload: TrackerEmailRequest):
         raise HTTPException(status_code=502, detail=f"SMTP connection failed: {exc}")
 
     return {"ok": True, "sent": sent, "failed": failed, "errors": errors}
+
+#QUOTA CALCULTION FOR AI USAGE COST
+
+# Per-1M-token rates (USD) — update as needed for your active model
+MODEL_PRICING_PER_1M = {
+    "gemini-3.8-flash": {"input": 0.75, "output": 3.75},
+    "gemini-3.6-flash": {"input": 0.75, "output": 3.75},
+    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+    "gemini-4-hydrogen": {"input": 1.50, "output": 7.50},
+    "gemini-4-neon": {"input": 3.00, "output": 15.00},
+    "gemini-4-carbon": {"input": 4.00, "output": 20.00},
+}
+DEFAULT_DAILY_TOKEN_QUOTA = int(os.getenv("DAILY_TOKEN_QUOTA", "250000"))
+ADMIN_ALERT_EMAIL = os.getenv("ADMIN_ALERT_EMAIL", os.getenv("SMTP_USER", "")).strip()
+
+
+def _estimate_gemini_cost_usd(
+    model_name: str, prompt_tokens: int, output_tokens: int
+) -> float:
+    key = (model_name or "").strip().lower()
+    rates = MODEL_PRICING_PER_1M.get(key, {"input": 0.75, "output": 3.75})
+    cost = (prompt_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000.0
+    return round(cost, 6)
+
+
+def _today_utc_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def check_user_token_quota(user_id: str) -> tuple[bool, int, int]:
+    """Returns (allowed, used_today, quota_limit)."""
+    if not user_id:
+        return True, 0, DEFAULT_DAILY_TOKEN_QUOTA
+    today = _today_utc_str()
+    with _TRACKER_LOCK:
+        state = load_tracker_state()
+        user = state.get("users", {}).get(user_id, {})
+        quota = int(user.get("daily_token_quota") or DEFAULT_DAILY_TOKEN_QUOTA)
+        daily = user.get("daily_usage", {})
+        if daily.get("date") != today:
+            return True, 0, quota
+        used = int(daily.get("tokens", 0))
+        return used < quota, used, quota
+
+
+def record_user_gemini_usage(
+    user_id: str, model_name: str, usage_metadata: dict | None
+) -> dict:
+    """Extracts usageMetadata from Gemini response and updates user totals + daily bucket."""
+    meta = usage_metadata or {}
+    prompt_tokens = int(meta.get("promptTokenCount") or 0)
+    candidates_tokens = int(meta.get("candidatesTokenCount") or 0)
+    thoughts_tokens = int(meta.get("thoughtsTokenCount") or 0)
+    billable_output = candidates_tokens + thoughts_tokens
+    total_tokens = int(meta.get("totalTokenCount") or (prompt_tokens + billable_output))
+    cost_usd = _estimate_gemini_cost_usd(model_name, prompt_tokens, billable_output)
+    today = _today_utc_str()
+
+    alert_payload = None
+    with _TRACKER_LOCK:
+        state = load_tracker_state()
+        users = state.setdefault("users", {})
+        user = users.setdefault(user_id, {"user_id": user_id})
+
+        user["prompt_tokens"] = int(user.get("prompt_tokens", 0)) + prompt_tokens
+        user["output_tokens"] = int(user.get("output_tokens", 0)) + billable_output
+        user["total_tokens"] = int(user.get("total_tokens", 0)) + total_tokens
+        user["estimated_cost_usd"] = round(
+            float(user.get("estimated_cost_usd", 0.0)) + cost_usd, 6
+        )
+
+        daily = user.get("daily_usage")
+        if not isinstance(daily, dict) or daily.get("date") != today:
+            daily = {"date": today, "tokens": 0, "cost_usd": 0.0, "alert_sent": False}
+        daily["tokens"] = int(daily.get("tokens", 0)) + total_tokens
+        daily["cost_usd"] = round(float(daily.get("cost_usd", 0.0)) + cost_usd, 6)
+        user["daily_usage"] = daily
+
+        quota = int(user.get("daily_token_quota") or DEFAULT_DAILY_TOKEN_QUOTA)
+        if not daily.get("alert_sent") and daily["tokens"] >= int(quota * 0.85):
+            daily["alert_sent"] = True
+            alert_payload = (user_id, daily["tokens"], quota, daily["cost_usd"])
+
+        save_tracker_state(state)
+
+    if alert_payload and ADMIN_ALERT_EMAIL:
+        u_id, used_t, q_lim, day_cost = alert_payload
+        try:
+            _send_smtp_email(
+                to_email=ADMIN_ALERT_EMAIL,
+                subject=f"[Wolf Tracker Alert] High token usage: {u_id}",
+                body=(
+                    f"User {u_id} reached {used_t:,} / {q_lim:,} daily tokens "
+                    f"(~${day_cost:.4f} today)."
+                ),
+            )
+        except Exception:
+            pass
+
+    return {
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": billable_output,
+        "total_tokens": total_tokens,
+        "cost_usd": cost_usd,
+    }
+
+class QuotaUpdatePayload(BaseModel):
+    user_id: str
+    daily_token_quota: int
+
+
+_TRACKER_LOCK = threading.Lock()
+
+
+@tracker_router.post("/admin/quota")
+def set_user_quota(payload: QuotaUpdatePayload, _=Depends(require_admin)):
+    with _TRACKER_LOCK:
+        state = load_tracker_state()
+        users_map = state.get("users", {})
+        user = users_map.get(payload.user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        user["daily_token_quota"] = max(100, int(payload.daily_token_quota))
+        save_tracker_state(state)
+    return {
+        "ok": True,
+        "user_id": payload.user_id,
+        "daily_token_quota": user["daily_token_quota"],
+    }

@@ -40,6 +40,10 @@ app.add_middleware(
 app.include_router(library_router)
 app.include_router(tracker_router)
 
+
+# Ensure ask_ai is imported from universal_ai
+
+
 class ChatRequest(BaseModel):
     app_id: str = Field(..., min_length=1)
     user_id: str = Field(..., min_length=1)
@@ -58,7 +62,7 @@ def health_check() -> dict:
 
 @app.post("/api/chat")
 def chat_endpoint(req: ChatRequest) -> dict:
-    return ask_ai(
+    result = ask_ai(
         app_id=req.app_id,
         user_id=req.user_id,
         prompt=req.prompt,
@@ -67,9 +71,30 @@ def chat_endpoint(req: ChatRequest) -> dict:
         system_role=req.system_role,
         available_actions=req.available_actions,
         workspace_context=req.workspace_context,
-        
     )
 
+    if not result.get("ok"):
+        error_code = result.get("error_code") or "AI_UNAVAILABLE"
+
+        if error_code == "QUOTA_EXCEEDED":
+            raise HTTPException(status_code=429, detail=result)
+
+        status_map = {
+            "MISSING_IDENTITY": 400,
+            "AUTH_CONFIG_ERROR": 500,
+            "AI_BUSY": 503,
+            "AI_UNAVAILABLE": 503,
+            "NETWORK_OFFLINE": 503,
+            "NETWORK_TIMEOUT": 504,
+            "NETWORK_ERROR": 502,
+            "INVALID_AI_FORMAT": 502,
+        }
+        raise HTTPException(
+            status_code=status_map.get(error_code, 502),
+            detail=result,
+        )
+
+    return result
 
 class NotebookEntryRequest(BaseModel):
     app_id: str = Field(..., min_length=1)
